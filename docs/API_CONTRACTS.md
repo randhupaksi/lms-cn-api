@@ -1,0 +1,136 @@
+# HTTP API Contracts
+
+This guide defines the HTTP conventions shared by the web client and API
+modules. Domain-specific rules are covered in their guides, including
+[school governance](SCHOOL_GOVERNANCE.md) and
+[dashboard insights](DASHBOARD_INSIGHTS.md). For token expiry, rotation,
+revocation, cookie settings, and production setup, see the
+[security baseline](SECURITY.md).
+
+## Base path and route ownership
+
+The router mounts routes beneath `API_PREFIX`, which defaults to `/api/v1`.
+Handlers register domain routes in `internal/router/router.go`; the source
+router and handler registrations are authoritative. A generated OpenAPI
+artifact is not currently checked in.
+
+| Domain | Default path family | Route registration owner |
+|---|---|---|
+| Health | `/health`, `/health/live` | `internal/router/router.go` |
+| Public school profile | `/school-profile` | `internal/modules/governance/handler.go` |
+| Authentication | `/auth/login`, `/auth/refresh`, `/auth/me`, `/auth/logout`, `/auth/change-password` | `internal/modules/auth/handler.go` |
+| User access | `/users` | `internal/modules/users/handler.go` |
+| Academic structure | `/academic-years`, `/class-groups`, `/subjects`, `/courses` | `internal/modules/academics/handler.go` |
+| Questions and exams | `/questions`, `/exams` | `internal/modules/questions/handler.go`, `internal/modules/exams/handler.go` |
+| Student attempts | `/student/exams`, `/student/attempts` | `internal/modules/attempts/handler.go` |
+| Results and grading | `/results`, `/student/results` | `internal/modules/results/handler.go`; grading rules are in `internal/modules/grading/` |
+| Materials and assignments | `/materials`, `/assignments` | Their corresponding module handlers |
+| Analytics | `/analytics` | `internal/modules/analytics/handler.go` |
+| School governance | `/governance` | `internal/modules/governance/handler.go` |
+| Monitoring and audit | `/monitoring`, `/audit-logs` | Their corresponding module handlers |
+
+`/health/live`, `/health`, `/school-profile`, and the login/refresh endpoints
+are registered outside the authenticated route group. Business endpoints use
+the authenticated group; role and ownership checks are also applied in the
+router, handler, or service. A route prefix does not grant access. Check the
+security and domain guides for the rules that apply to each role.
+
+## JSON envelope
+
+JSON endpoints use `pkg/response.Envelope`:
+
+```json
+{
+  "success": true,
+  "message": "Human-readable status",
+  "data": {},
+  "meta": {}
+}
+```
+
+Error responses use the same envelope shape with `success: false`, a stable
+machine-readable `code`, and a safe `message`. `errors` may carry field-level
+messages; `data`, `meta`, `code`, and `errors` are optional and omitted when
+empty. Clients should use the HTTP status and, when present, the stable error
+code. They should not treat the human-readable message as a protocol value.
+
+Handlers translate known application errors through `pkg/apperror`. Unknown
+errors return a generic `INTERNAL_ERROR` response. Keep technical details in
+protected server-side diagnostics, not in the response.
+
+### Paginated lists
+
+Endpoints that return `meta` use `page` and `per_page` query parameters. The
+shared parser defaults to page `1` and `per_page` `20`, falls back to the
+default for invalid or non-positive values, and caps `per_page` at `100`.
+Metadata contains `page`, `per_page`, `total`, and `total_pages`. Not every
+collection is paginated; follow the owning handler and service contract.
+
+### Request bodies and non-JSON responses
+
+JSON request bodies bound through `pkg/request.BindJSON` are limited to 4 MiB.
+Invalid input maps to HTTP 422 with `VALIDATION_FAILED`; an oversized body maps
+to HTTP 413 with `REQUEST_BODY_TOO_LARGE`. Domain constraints may return other
+status codes and stable error codes.
+
+CSV exports and protected material downloads return files instead of the JSON
+envelope. The owning module defines their content types, filenames, size
+limits, and access rules; see the [operations guide](OPERATIONS.md).
+
+## Authentication transport
+
+Protected requests send the access token as `Authorization: Bearer <token>`.
+Login and refresh return an access-token session in `data`; the rotating
+refresh token is held in an HttpOnly cookie. The web client sends credentials
+with requests so the browser can attach that cookie. The cookie path, secure
+flag, and allowed origins are configured by the API. The
+[security baseline](SECURITY.md) owns expiry, rotation, revocation, cookie
+security, and production setup details.
+
+When the access token expires, the client interceptor can try to refresh it
+once. A successful refresh rotates the cookie. Do not add another refresh flow
+in a feature handler or query hook. The
+`must_change_password` session state restricts business requests until the
+protected password-change endpoint succeeds; logout and session inspection
+remain available.
+
+### Refresh recovery edge
+
+The current API refresh handler clears the refresh cookie whenever the refresh
+service returns an error, including a non-401 server/database error. The web
+client can keep an already restored user in memory for the request that saw a
+temporary outage, but it cannot restore that session after a reload if the API
+has cleared the cookie. Initial session restoration also treats a failed
+refresh as unauthenticated. The current E2E outage case covers the in-page
+request only; it does not establish recovery across a reload. Treat conditional
+cookie clearing and the initial-restore outage path as an open contract edge
+when changing this behavior. See the relevant handler and client tests before
+claiming session recovery for transient failures.
+
+Exam attempt mutations use `Idempotency-Key` for start, answer save, and final
+submission. A missing or invalid key is rejected; reusing a key with a
+different payload returns a conflict. Clients should retain the same key when
+retrying the same logical mutation and generate a new key for a new action.
+
+## Cross-origin and request metadata
+
+The API CORS middleware allows configured origins with credentials, permits the
+`Authorization`, `Content-Type`, `Idempotency-Key`, and `X-Request-ID` request
+headers, and exposes `X-Request-ID` to clients. Use request IDs to match a
+safe client report with server logs. Never put credentials,
+answers, or student identity into request IDs or URLs.
+
+## Evolving a contract
+
+1. Update the request or response DTO and behavior in the owning module.
+2. Preserve role, ownership, transaction, and redaction rules in the service
+   and repository path.
+3. Add or update tests for normal, invalid, unauthorized, and failure responses
+   in the relevant layer.
+4. Update the web service, types, and journey tests if the client uses the
+   changed contract.
+5. Update this guide only for shared HTTP behavior; update a domain guide for
+   domain semantics and the API documentation index when a new owner is added.
+
+See [API architecture](ARCHITECTURE.md) for responsibility boundaries and
+[API testing](TESTING.md) for the verification matrix.

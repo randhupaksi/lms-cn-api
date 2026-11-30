@@ -1,9 +1,9 @@
 # Citra Negara API Operations Runbook
 
-This runbook describes the minimum controls for deployment and an important
-school examination. It complements the workspace [release gates](../../docs/IMPLEMENTATION_STATUS.md)
-and the [API documentation index](INDEX.md); it does not replace
-infrastructure-specific procedures.
+Use this runbook to prepare an API deployment or an important school exam. It
+complements the workspace [release gates](../../docs/IMPLEMENTATION_STATUS.md)
+and the [API documentation index](INDEX.md). Follow your infrastructure
+provider's procedures as well.
 
 ## Deployment prerequisites
 
@@ -25,18 +25,54 @@ database backup. Uploads are capped at 8 MiB per file and 20 MiB per material;
 plan backup capacity and retention for this additional database content. Deploy
 the API migration before the web version that offers attachment uploads.
 
-Migration runners on the same database server hold a lock scoped to the
-database while applying pending files. A replica that cannot acquire the lock
-within 30 seconds fails startup; retry it once the migration runner has
-finished. MySQL and MariaDB can commit DDL implicitly. If a file fails
-partway through, inspect the applied statements and version record before
-retrying. Rehearse recovery on an isolated copy before modifying the target
-schema.
+Only one process at a time can apply migrations to a given database. The
+runner takes a database-scoped lock; a replica that cannot acquire it within
+30 seconds fails startup. Retry after the active migration finishes. MySQL and
+MariaDB may commit DDL implicitly, so a failed migration file may have changed
+part of the schema. Before retrying, inspect the statements that ran and the
+version record. Rehearse recovery on an isolated copy before changing the
+target schema.
 
 Production startup fails fast when secure cookies are disabled, the example JWT
 secret is configured, an allowed origin is not an HTTPS non-local origin, the
 refresh-token lifetime is not longer than the access-token lifetime, or the
 idle database pool exceeds the open-connection limit.
+
+## Configuration reference
+
+`lms-cn-api/.env.example` lists the runtime keys. Local `.env` files are
+ignored by Git; provide production secrets through the deployment secret
+manager. Defaults below come from `internal/config/config.go` and apply only
+when a variable is omitted.
+
+| Variable | Default or requirement | Purpose and constraint |
+|---|---|---|
+| `APP_ENV` | `development` | One of `development`, `test`, `staging`, or `production`. |
+| `PORT` | `8080` | HTTP listen port. |
+| `API_PREFIX` | `/api/v1` | Prefix for all API routes. |
+| `APP_NAME` | `Citra Negara LMS API` | Service name in health responses. |
+| `MIGRATIONS_PATH` | `migrations` | Directory containing numbered SQL migrations. |
+| `DATABASE_URL` | Required | MySQL driver DSN; keep credentials private. |
+| `JWT_SECRET` | Required | At least 32 characters; production must not use the example value. |
+| `ACCESS_TOKEN_TTL` | `15m` | JWT access-token lifetime. |
+| `REFRESH_TOKEN_TTL` | `24h` | Must exceed access-token lifetime; session expiry remains absolute. |
+| `ALLOWED_ORIGINS` | `http://localhost:3000` | Comma-separated origins; production requires HTTPS non-local origins. |
+| `TRUSTED_PROXIES` | Empty | Exact proxy IPs or CIDRs; empty ignores forwarded client-IP headers. |
+| `COOKIE_DOMAIN` | Empty | Optional refresh-cookie domain. |
+| `COOKIE_SECURE` | `false` | Must be `true` in production. |
+| `DATABASE_MAX_OPEN` / `DATABASE_MAX_IDLE` | `50` / `10` | Pool limits; idle cannot exceed open. |
+| `DATABASE_MAX_LIFETIME` | `30m` | Maximum DB connection lifetime. |
+| `SHUTDOWN_TIMEOUT` | `10s` | Grace period for HTTP shutdown. |
+| `LOGIN_RATE_LIMIT` / `LOGIN_RATE_WINDOW` | `2500` / `1m` | Network-level login request limiter. |
+| `LOGIN_ACCOUNT_RATE_LIMIT` / `LOGIN_ACCOUNT_RATE_WINDOW` | `10` / `5m` | Per-identifier login guard. |
+| `SEED_DEMO_DATA` | Enabled by default only in development | Fictional seed records; explicitly rejected outside development. |
+
+`cmd/bootstrap-admin` is a separate one-time operation. It reads
+`BOOTSTRAP_ADMIN_IDENTIFIER`, `BOOTSTRAP_ADMIN_NAME`,
+`BOOTSTRAP_ADMIN_PASSWORD`, and optional `BOOTSTRAP_ADMIN_ROLE`; these are not
+the regular API server configuration. Supply the password through a secure
+environment or secret manager and require the account to change it on first
+sign-in.
 
 ## Container images
 
@@ -74,12 +110,12 @@ stop new traffic.
 4. Deploy the web image built for the intended public API origin.
 5. Complete the role-based smoke path before opening an examination window.
 
-For an application rollback, redeploy the previously recorded image only after
-verifying compatibility with the current schema. Database down migrations are
-never run automatically. If schema rollback is required, use a maintenance
-window and follow the reviewed migration-specific recovery plan. Restoring a
-backup is a last-resort data operation and must target a separately verified
-database before traffic resumes.
+To roll back the application, redeploy the previously recorded image only
+after checking that it works with the current schema. The API never runs
+database down migrations automatically. If a schema rollback is required, use
+a maintenance window and follow the reviewed migration-specific recovery plan.
+Restoring a backup is a last-resort data operation and must target a separately
+verified database before traffic resumes.
 
 ## Local development data
 
@@ -139,7 +175,7 @@ Recommended policy before production use:
 
 ## Restore
 
-Restoration overwrites the target database state. Use
+Restoring a backup overwrites the target database. Use
 `scripts/restore-mysql.ps1 -BackupFile <absolute-path> -Force` only against an
 explicitly verified target. By default, the script requires and validates the
 SHA-256 sidecar generated by the backup script. For a legacy backup without a
