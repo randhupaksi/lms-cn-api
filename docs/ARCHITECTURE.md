@@ -73,7 +73,9 @@ endpoints and the service for their authorization rules.
 | Questions and exams | `/questions`, `/exams` | Authoring, publication, exam setup and snapshots |
 | Attempts | `/student/exams`, `/student/attempts` | Student eligibility, time, answer persistence, submission and expiry |
 | Results | `/results`, `/student/results` | Staff grading/review, publication, student visibility and exports |
-| Materials and assignments | `/materials`, `/assignments` | Protected course content, submissions and feedback |
+| Materials and assignments | `/materials`, `/assignments` | Structured course content, protected attachments, submissions, rubrics and feedback |
+| Formative quizzes | `/practice-quizzes` | Course-scoped practice authoring, attempts and server-side scoring |
+| Daily learning | `/learning`, `/learning/workbooks` | Announcements, calendar events, and course-scoped XLSX import/export |
 | Monitoring and audit | `/monitoring`, `/audit-logs` | Course-scoped live exam status and administrative event review |
 | Analytics | `/analytics` | Dashboard aggregates and bounded insight series |
 | Governance | `/governance` | Schedule coordination, readiness, school settings, quality and reports |
@@ -102,6 +104,14 @@ governance invariants are in
 - Material attachment metadata and bytes are stored together in MySQL. Reads
   use protected download routes and the same course-ownership boundary as the
   material.
+- Rich material content accepts a bounded, whitelisted document shape. Image
+  references are checked against protected attachments owned by that material.
+- Formative quiz attempts and scores are independent of official exam attempts
+  and published exam results. Correct options and explanations stay out of
+  student responses until submission.
+- Workbook imports validate all rows before writing. Content is created as
+  drafts in one database transaction; course ownership and duplicate-title
+  checks remain server-side.
 - Governance schedule decisions coordinate exam updates, request state, and
   audit writes in one transaction; see the governance contract for details.
 

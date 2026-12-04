@@ -26,7 +26,9 @@ The standard success envelope contains:
   ongoing, and ended. Students receive currently published, enrolled-course
   assignments grouped into pending, overdue, submitted, graded, and returned.
 - `learning_progress` (student only): completed/total currently published
-  materials in enrolled courses. Archived materials do not inflate completion.
+  materials in enrolled courses, plus completed/total assignments and formative
+  quizzes. Archived materials and unpublished course content do not inflate
+  these counts.
 - `recent_results`: students receive at most five of their own published
   results, newest publication first, with ID, exam title, course name,
   percentage, and publication timestamp. Results with a nonpositive maximum
@@ -38,10 +40,18 @@ Student historical activity is restricted to their own records; material and
 active-assignment aggregates additionally require current enrollment. No
 student identities, answer content, or answer keys are returned.
 
+`GET /api/v1/analytics/courses/:courseID/learning` returns a separate summary
+only to teaching staff assigned to that course. It includes enrollment,
+published material completion, assignment submission and grading, and
+formative quiz attempt aggregates. It does not return student names or
+per-student records.
+
 All counts aggregate the complete matching set, not a paginated sample.
 Database errors use the existing safe `ANALYTICS_READ_FAILED` response; the
 frontend keeps the original metrics/actions available when insights fail.
-No migrations, schema changes, or new dependencies are required.
+Learning-progress and course-learning fields depend on the daily-learning
+schema in migration `000011_daily_learning`; apply that migration before using
+these queries. The analytics module adds no separate analytics tables.
 
 Unit tests cover the WIB year boundary and zero-filled dates, membership SQL
 scope, unknown roles, and rejection of role spoofing via query parameters.

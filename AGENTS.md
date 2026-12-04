@@ -45,6 +45,18 @@ go build ./cmd/api
 Use `gofmt` for changed Go files. Keep `.env.example` current without adding
 real credentials. Do not commit generated binaries or secrets.
 
+### API CI gate
+
+Before handoff, inspect `.github/workflows/ci.yml`. The workflow runs formatting,
+vet, the Go test suite, and an API build, plus a separate MySQL integration job
+using a disposable MySQL 8.4 service. Run those checks after the final code
+edit; for local integration runs, follow `docs/TESTING.md` and use only a
+disposable test database. If a check fails, inspect the output, fix the cause,
+and rerun the affected checks. If MySQL or another required check is
+unavailable, report it as unverified and do not call the change CI-ready. A CI
+failure supplied by the user remains part of the active task until repaired
+and rechecked, or clearly reported as unresolved.
+
 ## 3. Architecture
 
 The API is a pragmatic modular monolith:
@@ -156,7 +168,10 @@ stable pattern. Favor explicit code while the domain is still being discovered.
 - [ ] DTOs whitelist sensitive fields.
 - [ ] Errors do not leak technical or personal data.
 - [ ] Migrations/schema changes are safe and documented.
+- [ ] Changed Go files are formatted with `gofmt`.
 - [ ] `go vet ./...` passes.
 - [ ] `go test ./...` passes.
 - [ ] `go build ./cmd/api` passes.
+- [ ] `go test -v -count=1 ./tests/integration` passes against disposable
+      MySQL, or its unavailable/skipped status is reported explicitly.
 - [ ] No commit or push was performed.

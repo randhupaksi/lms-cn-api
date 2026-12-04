@@ -20,4 +20,6 @@ Summary:
 - The school has six fixed roles, including principal and curriculum staff.
 - Student and examination data are confidential.
 - Validate ownership and authorization in the API.
-- Before handoff: vet, test, build. Never commit or push.
+- Before handoff: follow the CI gate in `AGENTS.md`, including disposable-MySQL
+  integration checks. Report failed, skipped, or unavailable checks as not
+  verified. Never commit or push.
