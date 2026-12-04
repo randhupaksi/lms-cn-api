@@ -13,10 +13,12 @@ import (
 )
 
 var (
-	ErrNotFound           = errors.New("material not found")
-	ErrLocked             = errors.New("material locked")
-	ErrAttachmentNotFound = errors.New("material attachment not found")
-	ErrAttachmentLimit    = errors.New("material attachment limit reached")
+	ErrNotFound            = errors.New("material not found")
+	ErrLocked              = errors.New("material locked")
+	ErrAttachmentNotFound  = errors.New("material attachment not found")
+	ErrAttachmentLimit     = errors.New("material attachment limit reached")
+	ErrAttachmentReference = errors.New("material attachment reference not found")
+	ErrAttachmentInUse     = errors.New("material attachment is used by rich content")
 )
 
 type Repository struct{ db *gorm.DB }
@@ -58,6 +60,22 @@ func (r *Repository) FindAttachment(ctx context.Context, materialID, attachmentI
 		return Attachment{}, ErrAttachmentNotFound
 	}
 	return attachment, err
+}
+
+func (r *Repository) RequireAttachmentReferences(ctx context.Context, materialID string, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	var count int64
+	if err := r.db.WithContext(ctx).Model(&Attachment{}).
+		Where("material_id = ? AND id IN ? AND content_type IN ?", materialID, ids, []string{"image/jpeg", "image/png"}).
+		Distinct("id").Count(&count).Error; err != nil {
+		return err
+	}
+	if count != int64(len(ids)) {
+		return ErrAttachmentReference
+	}
+	return nil
 }
 
 func (r *Repository) CreateAttachment(ctx context.Context, attachment *Attachment) (Attachment, error) {

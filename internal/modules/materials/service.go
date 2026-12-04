@@ -89,7 +89,18 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Wri
 	if err := s.academics.RequireCourseManager(ctx, actor, request.CourseID); err != nil {
 		return Response{}, err
 	}
-	material := Material{ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Description: strings.TrimSpace(request.Description), Content: strings.TrimSpace(request.Content), Position: request.Position, Status: StatusDraft}
+	richContent, imageIDs, err := prepareRichContent(request)
+	if err != nil {
+		return Response{}, err
+	}
+	if len(imageIDs) > 0 {
+		return Response{}, apperror.New(http.StatusUnprocessableEntity, "MATERIAL_IMAGE_REFERENCE_INVALID", "Simpan draft dan unggah gambar sebelum menyisipkannya ke materi")
+	}
+	estimatedMinutes := request.EstimatedMinutes
+	if estimatedMinutes == 0 {
+		estimatedMinutes = 5
+	}
+	material := Material{ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Description: strings.TrimSpace(request.Description), Content: strings.TrimSpace(request.Content), ContentJSON: richContent, Position: request.Position, EstimatedMinutes: estimatedMinutes, Status: StatusDraft}
 	if err := s.repository.Create(ctx, &material); err != nil {
 		return Response{}, apperror.Wrap(http.StatusInternalServerError, "MATERIAL_CREATE_FAILED", "Gagal membuat materi", err)
 	}
@@ -102,11 +113,28 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 	if err != nil {
 		return Response{}, err
 	}
+	richContent, imageIDs, err := prepareRichContent(request)
+	if err != nil {
+		return Response{}, err
+	}
+	if len(request.RichContent) == 0 && strings.TrimSpace(request.Content) == material.Content {
+		richContent = material.ContentJSON
+	}
+	if err := s.repository.RequireAttachmentReferences(ctx, material.ID, imageIDs); err != nil {
+		if errors.Is(err, ErrAttachmentReference) {
+			return Response{}, apperror.New(http.StatusUnprocessableEntity, "MATERIAL_IMAGE_REFERENCE_INVALID", "Gunakan gambar JPG atau PNG yang sudah diunggah ke draft materi ini")
+		}
+		return Response{}, apperror.Wrap(http.StatusInternalServerError, "MATERIALS_READ_FAILED", "Gagal memeriksa gambar materi", err)
+	}
 	updated, err := s.repository.UpdateDraft(ctx, material.ID, func(value *Material) {
 		value.Title = strings.TrimSpace(request.Title)
 		value.Description = strings.TrimSpace(request.Description)
 		value.Content = strings.TrimSpace(request.Content)
+		value.ContentJSON = richContent
 		value.Position = request.Position
+		if request.EstimatedMinutes > 0 {
+			value.EstimatedMinutes = request.EstimatedMinutes
+		}
 	})
 	if err != nil {
 		return Response{}, mapError(err)
@@ -179,8 +207,19 @@ func (s *Service) UploadAttachment(ctx context.Context, actor authz.Principal, m
 }
 
 func (s *Service) DeleteAttachment(ctx context.Context, actor authz.Principal, materialID, attachmentID string) error {
-	if _, err := s.requireTeacherOwner(ctx, actor, materialID, ""); err != nil {
+	material, err := s.requireTeacherOwner(ctx, actor, materialID, "")
+	if err != nil {
 		return err
+	}
+	if material.ContentJSON != nil {
+		imageIDs, validationErr := validateRichContent([]byte(*material.ContentJSON))
+		if validationErr == nil {
+			for _, imageID := range imageIDs {
+				if imageID == attachmentID {
+					return apperror.New(http.StatusConflict, "MATERIAL_ATTACHMENT_IN_USE", "Hapus gambar dari isi materi sebelum menghapus lampirannya")
+				}
+			}
+		}
 	}
 	if err := s.repository.DeleteAttachment(ctx, materialID, attachmentID); err != nil {
 		return mapError(err)
@@ -244,8 +283,23 @@ func mapError(err error) error {
 	if errors.Is(err, ErrAttachmentNotFound) {
 		return apperror.New(http.StatusNotFound, "MATERIAL_ATTACHMENT_NOT_FOUND", "Lampiran materi tidak ditemukan")
 	}
+	if errors.Is(err, ErrAttachmentInUse) {
+		return apperror.New(http.StatusConflict, "MATERIAL_ATTACHMENT_IN_USE", "Lampiran masih digunakan di isi materi")
+	}
 	if errors.Is(err, ErrAttachmentLimit) {
 		return apperror.New(http.StatusConflict, "MATERIAL_ATTACHMENT_LIMIT", "Lampiran materi maksimal 5 file dengan total ukuran 20 MiB")
 	}
 	return apperror.Wrap(http.StatusInternalServerError, "MATERIAL_WRITE_FAILED", "Gagal memproses materi", err)
+}
+
+func prepareRichContent(request WriteRequest) (*string, []string, error) {
+	if len(request.RichContent) == 0 {
+		return nil, nil, nil
+	}
+	imageIDs, err := validateRichContent(request.RichContent)
+	if err != nil {
+		return nil, nil, apperror.New(http.StatusUnprocessableEntity, "MATERIAL_CONTENT_INVALID", err.Error())
+	}
+	rich := string(request.RichContent)
+	return &rich, imageIDs, nil
 }
