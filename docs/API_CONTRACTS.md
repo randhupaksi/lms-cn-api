@@ -25,6 +25,9 @@ artifact is not currently checked in.
 | Student attempts | `/student/exams`, `/student/attempts` | `internal/modules/attempts/handler.go` |
 | Results and grading | `/results`, `/student/results` | `internal/modules/results/handler.go`; grading rules are in `internal/modules/grading/` |
 | Materials and assignments | `/materials`, `/assignments` | Their corresponding module handlers |
+| Formative quizzes | `/practice-quizzes` | `internal/modules/practice/handler.go` |
+| Course announcements and calendar | `/learning` | `internal/modules/learning/handler.go` |
+| Learning workbooks | `/learning/workbooks` | `internal/modules/learningworkbooks/handler.go` |
 | Analytics | `/analytics` | `internal/modules/analytics/handler.go` |
 | School governance | `/governance` | `internal/modules/governance/handler.go` |
 | Monitoring and audit | `/monitoring`, `/audit-logs` | Their corresponding module handlers |
@@ -94,18 +97,19 @@ in a feature handler or query hook. The
 protected password-change endpoint succeeds; logout and session inspection
 remain available.
 
-### Refresh recovery edge
+### Refresh and logout recovery
 
-The current API refresh handler clears the refresh cookie whenever the refresh
-service returns an error, including a non-401 server/database error. The web
-client can keep an already restored user in memory for the request that saw a
-temporary outage, but it cannot restore that session after a reload if the API
-has cleared the cookie. Initial session restoration also treats a failed
-refresh as unauthenticated. The current E2E outage case covers the in-page
-request only; it does not establish recovery across a reload. Treat conditional
-cookie clearing and the initial-restore outage path as an open contract edge
-when changing this behavior. See the relevant handler and client tests before
-claiming session recovery for transient failures.
+The refresh endpoint clears its HttpOnly cookie only when the session is
+definitively invalid, expired, or revoked (401). A temporary server or storage
+failure returns an error without clearing the cookie. During initial restore,
+the web client fails closed while a session is unverified, shows a retry action,
+and does not render protected content. A definitive 401 requires a new login.
+
+Logout locks access locally before requesting server revocation. The client
+reports a completed logout only after the API confirms it; a network or server
+failure keeps the local session locked and offers a retry. The pending logout
+marker is limited to the current tab so reload does not restore permissions
+before revocation is confirmed.
 
 Exam attempt mutations use `Idempotency-Key` for start, answer save, and final
 submission. A missing or invalid key is rejected; reusing a key with a

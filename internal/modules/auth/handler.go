@@ -7,6 +7,7 @@ import (
 
 	"lms-cn-api/internal/config"
 	"lms-cn-api/internal/middleware"
+	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/request"
 	"lms-cn-api/pkg/response"
 
@@ -60,12 +61,19 @@ func (h *Handler) refresh(c *gin.Context) {
 	rawRefresh, _ := c.Cookie(refreshCookieName)
 	session, nextRefresh, err := h.service.Refresh(c.Request.Context(), rawRefresh)
 	if err != nil {
-		h.clearRefreshCookie(c)
+		if shouldClearRefreshCookie(err) {
+			h.clearRefreshCookie(c)
+		}
 		response.FromError(c, err)
 		return
 	}
 	h.setRefreshCookie(c, nextRefresh)
 	response.Success(c, http.StatusOK, "Sesi diperbarui", session)
+}
+
+func shouldClearRefreshCookie(err error) bool {
+	appErr, ok := apperror.As(err)
+	return ok && appErr.Status == http.StatusUnauthorized
 }
 
 func (h *Handler) me(c *gin.Context) {

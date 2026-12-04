@@ -78,10 +78,17 @@ func (s *Service) Refresh(ctx context.Context, rawRefresh string) (SessionRespon
 	now := s.now().UTC()
 	session, err := s.repository.Rotate(ctx, hashToken(rawRefresh), nextHash, now)
 	if err != nil {
-		return SessionResponse{}, "", apperror.New(http.StatusUnauthorized, "INVALID_SESSION", "Sesi tidak valid atau telah berakhir")
+		return SessionResponse{}, "", mapRefreshError(err)
 	}
 	response, err := s.sessionResponse(session.User, session.ID, now)
 	return response, nextRaw, err
+}
+
+func mapRefreshError(err error) error {
+	if errors.Is(err, ErrSessionNotFound) {
+		return apperror.New(http.StatusUnauthorized, "INVALID_SESSION", "Sesi tidak valid atau telah berakhir")
+	}
+	return apperror.Wrap(http.StatusInternalServerError, "SESSION_REFRESH_FAILED", "Gagal memperbarui sesi", err)
 }
 
 func (s *Service) Logout(ctx context.Context, principal authz.Principal) error {
