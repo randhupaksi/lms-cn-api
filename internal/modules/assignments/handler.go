@@ -111,6 +111,10 @@ func (h *Handler) grade(c *gin.Context) {
 		response.FromError(c, err)
 		return
 	}
+	if _, err := validateGradeScore(body.Score); err != nil {
+		response.FromError(c, err)
+		return
+	}
 	principal, _ := middleware.Principal(c)
 	h.respond(c, http.StatusOK, "Nilai tugas berhasil disimpan", nil, h.service.Grade(c.Request.Context(), principal, id, body))
 }

@@ -478,6 +478,10 @@ func verifyMaterialFlow(t *testing.T, ctx context.Context, service *materials.Se
 	}
 }
 
+func float64Pointer(value float64) *float64 {
+	return &value
+}
+
 func verifyAssignmentFlow(t *testing.T, ctx context.Context, service *assignments.Service, courseID string, teacher, student, outsider authz.Principal) {
 	t.Helper()
 	assignment, err := service.Create(ctx, teacher, assignments.WriteRequest{CourseID: courseID, Title: "Synthetic Assignment", Instructions: "Synthetic instructions", DueAt: time.Now().UTC().Add(time.Hour), MaxScore: 10})
@@ -520,7 +524,7 @@ func verifyAssignmentFlow(t *testing.T, ctx context.Context, service *assignment
 	if err != nil || len(items) != 1 || items[0].Submission == nil || items[0].Submission.Status != "returned" || items[0].Submission.Feedback != "Revise bagian kesimpulan" {
 		t.Fatalf("expected student-visible returned submission with feedback: %v", err)
 	}
-	if err := service.Grade(ctx, teacher, submissions[0].ID, assignments.GradeRequest{Score: 8, Feedback: "Premature grade"}); err == nil {
+	if err := service.Grade(ctx, teacher, submissions[0].ID, assignments.GradeRequest{Score: float64Pointer(8), Feedback: "Premature grade"}); err == nil {
 		t.Fatal("returned submission should wait for the student's revision before grading")
 	}
 	resubmission := assignments.SubmitRequest{Content: "Revised synthetic submission", AttachmentURL: "https://example.test/work.pdf"}
@@ -538,7 +542,7 @@ func verifyAssignmentFlow(t *testing.T, ctx context.Context, service *assignment
 	if err != nil || len(submissions) != 1 {
 		t.Fatalf("expected one revised teacher-visible submission: %v", err)
 	}
-	if err := service.Grade(ctx, teacher, submissions[0].ID, assignments.GradeRequest{Score: 8, Feedback: "Synthetic feedback"}); err != nil {
+	if err := service.Grade(ctx, teacher, submissions[0].ID, assignments.GradeRequest{Score: float64Pointer(8), Feedback: "Synthetic feedback"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.Submit(ctx, student, assignment.ID, assignments.SubmitRequest{Content: "Overwritten after grading"}); err == nil {

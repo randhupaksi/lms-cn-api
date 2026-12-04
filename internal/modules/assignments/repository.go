@@ -50,6 +50,7 @@ func (r *Repository) ListPaged(ctx context.Context, courseID, role, userID strin
 			Select(`a.*, c.name AS course_name, s.id AS submission_id, s.student_id AS submission_student_id,
 				s.content AS submission_content, s.attachment_url AS submission_attachment_url,
 				s.status AS submission_status, s.score AS submission_score, s.feedback AS submission_feedback,
+				s.rubric_scores_json AS submission_rubric_scores_json,
 				s.submitted_at AS submission_submitted_at, s.graded_at AS submission_graded_at`).
 			Joins("LEFT JOIN assignment_submissions s ON s.assignment_id = a.id AND s.student_id = ?", userID).
 			Where("a.status IN ?", []string{StatusPublished, StatusClosed})
@@ -217,8 +218,8 @@ func (r *Repository) ListSubmissionsPage(ctx context.Context, assignmentID, sear
 	return rows, total, err
 }
 
-func (r *Repository) Grade(ctx context.Context, submissionID, graderID string, score float64, feedback string, now time.Time) error {
-	result := r.db.WithContext(ctx).Model(&Submission{}).Where("id = ? AND status IN ?", submissionID, []string{"submitted", "graded"}).Updates(map[string]any{"status": "graded", "score": score, "feedback": feedback, "graded_at": now, "graded_by": graderID})
+func (r *Repository) Grade(ctx context.Context, submissionID, graderID string, score float64, feedback string, rubricScoresJSON *string, now time.Time) error {
+	result := r.db.WithContext(ctx).Model(&Submission{}).Where("id = ? AND status IN ?", submissionID, []string{"submitted", "graded"}).Updates(map[string]any{"status": "graded", "score": score, "feedback": feedback, "rubric_scores_json": rubricScoresJSON, "graded_at": now, "graded_by": graderID})
 	if result.Error != nil {
 		return result.Error
 	}

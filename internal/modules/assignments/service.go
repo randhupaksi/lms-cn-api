@@ -69,7 +69,11 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Wri
 	if !request.DueAt.After(s.now().UTC()) {
 		return Response{}, apperror.New(http.StatusUnprocessableEntity, "ASSIGNMENT_DUE_INVALID", "Batas pengumpulan harus berada di masa depan")
 	}
-	assignment := Assignment{ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Instructions: strings.TrimSpace(request.Instructions), DueAt: request.DueAt.UTC(), MaxScore: request.MaxScore, Status: StatusDraft}
+	rubricJSON, err := encodeRubric(request.Rubric, request.MaxScore)
+	if err != nil {
+		return Response{}, err
+	}
+	assignment := Assignment{ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Instructions: strings.TrimSpace(request.Instructions), DueAt: request.DueAt.UTC(), MaxScore: request.MaxScore, RubricJSON: rubricJSON, Status: StatusDraft}
 	if err := s.repository.Create(ctx, &assignment); err != nil {
 		return Response{}, apperror.Wrap(http.StatusInternalServerError, "ASSIGNMENT_CREATE_FAILED", "Gagal membuat tugas", err)
 	}
@@ -85,11 +89,19 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 	if request.CourseID != assignment.CourseID {
 		return Response{}, apperror.New(http.StatusConflict, "ASSIGNMENT_COURSE_IMMUTABLE", "Course tugas tidak dapat dipindahkan")
 	}
+	if !request.DueAt.After(s.now().UTC()) {
+		return Response{}, apperror.New(http.StatusUnprocessableEntity, "ASSIGNMENT_DUE_INVALID", "Batas pengumpulan harus berada di masa depan")
+	}
+	rubricJSON, err := encodeRubric(request.Rubric, request.MaxScore)
+	if err != nil {
+		return Response{}, err
+	}
 	updated, err := s.repository.UpdateDraft(ctx, id, func(value *Assignment) {
 		value.Title = strings.TrimSpace(request.Title)
 		value.Instructions = strings.TrimSpace(request.Instructions)
 		value.DueAt = request.DueAt.UTC()
 		value.MaxScore = request.MaxScore
+		value.RubricJSON = rubricJSON
 	})
 	if err != nil {
 		return Response{}, mapError(err)
@@ -216,6 +228,10 @@ func (s *Service) ListSubmissionsPage(ctx context.Context, actor authz.Principal
 }
 
 func (s *Service) Grade(ctx context.Context, actor authz.Principal, submissionID string, request GradeRequest) error {
+	score, err := validateGradeScore(request.Score)
+	if err != nil {
+		return err
+	}
 	assignment, err := s.repository.SubmissionAssignment(ctx, submissionID)
 	if err != nil {
 		return mapError(err)
@@ -226,16 +242,20 @@ func (s *Service) Grade(ctx context.Context, actor authz.Principal, submissionID
 	if err := s.academics.RequireCourseManager(ctx, actor, assignment.CourseID); err != nil {
 		return err
 	}
-	if request.Score > assignment.MaxScore {
+	if score > assignment.MaxScore {
 		return apperror.New(http.StatusUnprocessableEntity, "ASSIGNMENT_SCORE_INVALID", "Nilai tidak boleh melebihi skor maksimal")
 	}
-	if err := s.repository.Grade(ctx, submissionID, actor.UserID, request.Score, strings.TrimSpace(request.Feedback), s.now().UTC()); err != nil {
+	rubricScoresJSON, err := validateRubricScores(assignment.RubricJSON, request.RubricScores, score)
+	if err != nil {
+		return err
+	}
+	if err := s.repository.Grade(ctx, submissionID, actor.UserID, score, strings.TrimSpace(request.Feedback), rubricScoresJSON, s.now().UTC()); err != nil {
 		if errors.Is(err, ErrSubmissionState) {
 			return apperror.New(http.StatusConflict, "ASSIGNMENT_GRADE_STATE_INVALID", "Pengumpulan yang dikembalikan harus menunggu revisi siswa")
 		}
 		return mapError(err)
 	}
-	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "assignment.graded", EntityType: "assignment_submission", EntityID: submissionID, Metadata: map[string]any{"score": request.Score}})
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "assignment.graded", EntityType: "assignment_submission", EntityID: submissionID, Metadata: map[string]any{"score": score}})
 	return nil
 }
 
