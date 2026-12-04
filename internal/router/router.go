@@ -16,8 +16,11 @@ import (
 	"lms-cn-api/internal/modules/exams"
 	"lms-cn-api/internal/modules/governance"
 	"lms-cn-api/internal/modules/grading"
+	"lms-cn-api/internal/modules/learning"
+	"lms-cn-api/internal/modules/learningworkbooks"
 	"lms-cn-api/internal/modules/materials"
 	"lms-cn-api/internal/modules/monitoring"
+	"lms-cn-api/internal/modules/practice"
 	"lms-cn-api/internal/modules/questions"
 	"lms-cn-api/internal/modules/results"
 	"lms-cn-api/internal/modules/users"
@@ -90,6 +93,9 @@ func New(cfg *config.Config, db *gorm.DB) (*Engine, error) {
 	exams.NewHandler(examsService).RegisterRoutes(protected.Group("/exams"))
 	materials.NewHandler(materialsService).RegisterRoutes(protected.Group("/materials"))
 	assignments.NewHandler(assignmentsService).RegisterRoutes(protected.Group("/assignments"))
+	practice.NewHandler(practice.NewService(practice.NewRepository(db), academicsService, auditService)).RegisterRoutes(protected.Group("/practice-quizzes"))
+	learning.NewHandler(learning.NewService(learning.NewRepository(db), academicsService, auditService)).RegisterRoutes(protected.Group("/learning"))
+	learningworkbooks.NewHandler(learningworkbooks.NewService(db, academicsService, auditService)).RegisterRoutes(protected.Group("/learning/workbooks"))
 	analytics.NewHandler(analyticsService).RegisterRoutes(protected.Group("/analytics"))
 	governance.NewHandler(governance.NewService(governance.NewRepository(db), academicsService)).RegisterRoutes(protected.Group("/governance"))
 
