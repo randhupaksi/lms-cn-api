@@ -28,8 +28,8 @@ type teacherDashboardCounts struct {
 
 type studentDashboardCounts struct {
 	Courses            int64
-	AvailableExams     int64
-	PublishedResults   int64
+	PendingAssignments int64
+	AvailableQuizzes   int64
 	CompletedMaterials int64
 }
 
@@ -93,9 +93,9 @@ func (r *Repository) StudentDashboardCounts(ctx context.Context, studentID strin
 		value *int64
 	}{
 		{r.db.WithContext(ctx).Table("course_students").Where("student_id = ?", studentID), &counts.Courses},
-		{r.db.WithContext(ctx).Table("exam_participants ep").Joins("JOIN exams e ON e.id = ep.exam_id").Where("ep.student_id = ? AND e.status = 'published' AND e.starts_at <= ? AND e.ends_at > ?", studentID, now, now).Distinct("e.id"), &counts.AvailableExams},
-		{r.db.WithContext(ctx).Table("results").Where("student_id = ? AND status = 'published'", studentID), &counts.PublishedResults},
-		{r.db.WithContext(ctx).Table("material_progress").Where("student_id = ?", studentID), &counts.CompletedMaterials},
+		{r.db.WithContext(ctx).Table("assignments a").Joins("JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = ?", studentID).Joins("LEFT JOIN assignment_submissions s ON s.assignment_id = a.id AND s.student_id = ?", studentID).Where("a.status = 'published' AND (s.id IS NULL OR s.status = 'returned')").Distinct("a.id"), &counts.PendingAssignments},
+		{r.db.WithContext(ctx).Table("practice_quizzes q").Joins("JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = ?", studentID).Where("q.status = 'published' AND (SELECT COUNT(*) FROM practice_quiz_attempts pa WHERE pa.quiz_id = q.id AND pa.student_id = ?) < q.max_attempts", studentID).Distinct("q.id"), &counts.AvailableQuizzes},
+		{r.db.WithContext(ctx).Table("material_progress mp").Joins("JOIN course_materials m ON m.id = mp.material_id").Joins("JOIN course_students cs ON cs.course_id = m.course_id AND cs.student_id = mp.student_id").Where("mp.student_id = ? AND m.status = 'published'", studentID).Distinct("mp.material_id"), &counts.CompletedMaterials},
 	}
 	for _, query := range queries {
 		if err := query.query.Count(query.value).Error; err != nil {
@@ -115,7 +115,18 @@ func (r *Repository) StudentDashboardTasks(ctx context.Context, studentID string
 		JOIN courses c ON c.id = a.course_id
 		JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = ?
 		LEFT JOIN assignment_submissions s ON s.assignment_id = a.id AND s.student_id = ?
-		WHERE a.status = 'published' AND s.id IS NULL
+		WHERE a.status = 'published' AND (s.id IS NULL OR s.status = 'returned')
+		UNION ALL
+		SELECT q.id, 'practice' AS kind, q.title, c.name AS context,
+			CASE WHEN EXISTS (SELECT 1 FROM practice_quiz_attempts open_attempt WHERE open_attempt.quiz_id = q.id AND open_attempt.student_id = ? AND open_attempt.status = 'in_progress') THEN 'in_progress' ELSE 'available' END AS status,
+			0 AS count, q.created_at AS attention_at
+		FROM practice_quizzes q
+		JOIN courses c ON c.id = q.course_id
+		JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = ?
+		WHERE q.status = 'published' AND (
+			EXISTS (SELECT 1 FROM practice_quiz_attempts open_attempt WHERE open_attempt.quiz_id = q.id AND open_attempt.student_id = ? AND open_attempt.status = 'in_progress')
+			OR (SELECT COUNT(*) FROM practice_quiz_attempts pa WHERE pa.quiz_id = q.id AND pa.student_id = ?) < q.max_attempts
+		)
 		UNION ALL
 		SELECT e.id, 'exam' AS kind, e.title, c.name AS context,
 			CASE
@@ -132,7 +143,7 @@ func (r *Repository) StudentDashboardTasks(ctx context.Context, studentID string
 		WHERE e.status = 'published' AND e.ends_at > ?
 			AND (at.id IS NULL OR at.status = 'in_progress')
 		ORDER BY attention_at ASC
-		LIMIT 6`, now, studentID, studentID, now, now, studentID, studentID, now).Scan(&tasks).Error
+		LIMIT 8`, now, studentID, studentID, studentID, studentID, studentID, studentID, now, now, studentID, studentID, now).Scan(&tasks).Error
 	return tasks, err
 }
 

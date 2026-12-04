@@ -62,8 +62,8 @@ func (s *Service) Dashboard(ctx context.Context, actor authz.Principal) (Dashboa
 		}
 		result.Metrics = []Metric{
 			{Key: "courses", Label: "Course saya", Value: float64(counts.Courses)},
-			{Key: "available_exams", Label: "Ujian tersedia", Value: float64(counts.AvailableExams)},
-			{Key: "published_results", Label: "Hasil tersedia", Value: float64(counts.PublishedResults)},
+			{Key: "pending_assignments", Label: "Tugas perlu dikerjakan", Value: float64(counts.PendingAssignments)},
+			{Key: "available_practice_quizzes", Label: "Kuis latihan tersedia", Value: float64(counts.AvailableQuizzes)},
 			{Key: "completed_materials", Label: "Materi selesai", Value: float64(counts.CompletedMaterials)},
 		}
 		result.Tasks, err = s.repository.StudentDashboardTasks(ctx, actor.UserID, now)
@@ -98,6 +98,20 @@ func (s *Service) Exam(ctx context.Context, actor authz.Principal, examID string
 	summary.Items, err = s.repository.ItemAnalysis(ctx, examID)
 	if err != nil {
 		return ExamSummary{}, apperror.Wrap(http.StatusInternalServerError, "ANALYTICS_READ_FAILED", "Gagal memuat analisis soal", err)
+	}
+	return summary, nil
+}
+
+func (s *Service) CourseLearning(ctx context.Context, actor authz.Principal, courseID string) (CourseLearningSummary, error) {
+	if !actor.IsTeachingStaff() {
+		return CourseLearningSummary{}, apperror.New(http.StatusForbidden, "ANALYTICS_ACCESS_DENIED", "Ringkasan belajar course hanya tersedia untuk guru yang ditugaskan")
+	}
+	if err := s.academics.RequireCourseManager(ctx, actor, courseID); err != nil {
+		return CourseLearningSummary{}, err
+	}
+	summary, err := s.repository.CourseLearning(ctx, courseID)
+	if err != nil {
+		return CourseLearningSummary{}, apperror.Wrap(http.StatusInternalServerError, "ANALYTICS_READ_FAILED", "Gagal memuat ringkasan belajar course", err)
 	}
 	return summary, nil
 }

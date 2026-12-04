@@ -95,11 +95,50 @@ func (r *Repository) InsightDistribution(ctx context.Context, role, userID strin
 func (r *Repository) InsightLearningProgress(ctx context.Context, studentID string) (LearningProgress, error) {
 	var progress LearningProgress
 	err := insightCourseScope(r.db.WithContext(ctx).Table("course_materials m").Joins("LEFT JOIN material_progress p ON p.material_id = m.id AND p.student_id = ?", studentID).Where("m.status = ?", "published"), "student", studentID, "m.course_id").Select("COUNT(*) AS total, COUNT(p.material_id) AS completed").Scan(&progress).Error
-	return progress, err
+	if err != nil {
+		return LearningProgress{}, err
+	}
+	assignments := r.db.WithContext(ctx).Table("assignments a").Joins("JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = ?", studentID).Joins("LEFT JOIN assignment_submissions s ON s.assignment_id = a.id AND s.student_id = ? AND s.status IN ('submitted','graded')", studentID).Where("a.status = ?", "published")
+	if err := assignments.Select("COUNT(DISTINCT a.id) AS assignments_total, COUNT(DISTINCT CASE WHEN s.id IS NOT NULL THEN a.id END) AS assignments_completed").Scan(&progress).Error; err != nil {
+		return LearningProgress{}, err
+	}
+	quizzes := r.db.WithContext(ctx).Table("practice_quizzes q").Joins("JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = ?", studentID).Joins("LEFT JOIN practice_quiz_attempts pa ON pa.quiz_id = q.id AND pa.student_id = ? AND pa.status = 'submitted'", studentID).Where("q.status = ?", "published")
+	if err := quizzes.Select("COUNT(DISTINCT q.id) AS quizzes_total, COUNT(DISTINCT CASE WHEN pa.id IS NOT NULL THEN q.id END) AS quizzes_completed").Scan(&progress).Error; err != nil {
+		return LearningProgress{}, err
+	}
+	return progress, nil
 }
 
 func (r *Repository) InsightRecentResults(ctx context.Context, studentID string) ([]RecentResult, error) {
 	rows := []RecentResult{}
 	err := r.db.WithContext(ctx).Table("results r").Joins("JOIN exams e ON e.id = r.exam_id").Joins("JOIN courses c ON c.id = e.course_id").Where("r.student_id = ? AND r.status = ? AND r.max_score > 0", studentID, "published").Select("r.id, e.title, c.name AS course_name, r.score / r.max_score * 100 AS percentage, r.published_at").Order("r.published_at DESC, r.id DESC").Limit(5).Scan(&rows).Error
 	return rows, err
+}
+
+func (r *Repository) CourseLearning(ctx context.Context, courseID string) (CourseLearningSummary, error) {
+	var summary CourseLearningSummary
+	summary.CourseID = courseID
+	query := `SELECT c.name AS course_name,
+		(SELECT COUNT(*) FROM course_students cs WHERE cs.course_id = c.id) AS enrolled_students,
+		(SELECT COUNT(*) FROM course_materials m WHERE m.course_id = c.id AND m.status = 'published') AS published_materials,
+		(SELECT COUNT(*) FROM material_progress mp JOIN course_materials m ON m.id = mp.material_id JOIN course_students cs ON cs.course_id = m.course_id AND cs.student_id = mp.student_id WHERE m.course_id = c.id AND m.status = 'published') AS material_completions,
+		(SELECT COUNT(*) FROM assignments a WHERE a.course_id = c.id AND a.status = 'published') AS published_assignments,
+		(SELECT COUNT(*) FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = s.student_id WHERE a.course_id = c.id AND a.status = 'published' AND s.status IN ('submitted','graded')) AS assignment_submissions,
+		(SELECT COUNT(*) FROM assignment_submissions s JOIN assignments a ON a.id = s.assignment_id WHERE a.course_id = c.id AND a.status = 'published' AND s.status = 'graded') AS graded_submissions,
+		(SELECT COUNT(*) FROM practice_quizzes q WHERE q.course_id = c.id AND q.status = 'published') AS published_quizzes,
+		(SELECT COUNT(*) FROM practice_quiz_attempts pa JOIN practice_quizzes q ON q.id = pa.quiz_id JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = pa.student_id WHERE q.course_id = c.id AND q.status = 'published' AND pa.status = 'submitted') AS quiz_attempts,
+		(SELECT COALESCE(AVG(pa.score / NULLIF(pa.max_score, 0) * 100), 0) FROM practice_quiz_attempts pa JOIN practice_quizzes q ON q.id = pa.quiz_id JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = pa.student_id WHERE q.course_id = c.id AND q.status = 'published' AND pa.status = 'submitted') AS quiz_average_percent
+		FROM courses c WHERE c.id = ?`
+	if err := r.db.WithContext(ctx).Raw(query, courseID).Take(&summary).Error; err != nil {
+		return CourseLearningSummary{}, err
+	}
+	materialTotal := summary.EnrolledStudents * summary.PublishedMaterials
+	if materialTotal > 0 {
+		summary.MaterialCompletionRate = float64(summary.MaterialCompletions) / float64(materialTotal) * 100
+	}
+	assignmentTotal := summary.EnrolledStudents * summary.PublishedAssignments
+	if assignmentTotal > 0 {
+		summary.AssignmentSubmissionRate = float64(summary.AssignmentSubmissions) / float64(assignmentTotal) * 100
+	}
+	return summary, nil
 }

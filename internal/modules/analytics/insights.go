@@ -33,8 +33,12 @@ type DistributionItem struct {
 	Value int64  `json:"value"`
 }
 type LearningProgress struct {
-	Completed int64 `json:"completed"`
-	Total     int64 `json:"total"`
+	Completed            int64 `json:"completed"`
+	Total                int64 `json:"total"`
+	AssignmentsCompleted int64 `json:"assignments_completed"`
+	AssignmentsTotal     int64 `json:"assignments_total"`
+	QuizzesCompleted     int64 `json:"quizzes_completed"`
+	QuizzesTotal         int64 `json:"quizzes_total"`
 }
 type RecentResult struct {
 	ID          string    `json:"id"`
@@ -42,6 +46,22 @@ type RecentResult struct {
 	CourseName  string    `json:"course_name"`
 	Percentage  float64   `json:"percentage"`
 	PublishedAt time.Time `json:"published_at"`
+}
+
+type CourseLearningSummary struct {
+	CourseID                 string  `json:"course_id"`
+	CourseName               string  `json:"course_name"`
+	EnrolledStudents         int64   `json:"enrolled_students"`
+	PublishedMaterials       int64   `json:"published_materials"`
+	MaterialCompletions      int64   `json:"material_completions"`
+	MaterialCompletionRate   float64 `json:"material_completion_rate"`
+	PublishedAssignments     int64   `json:"published_assignments"`
+	AssignmentSubmissions    int64   `json:"assignment_submissions"`
+	GradedSubmissions        int64   `json:"graded_submissions"`
+	AssignmentSubmissionRate float64 `json:"assignment_submission_rate"`
+	PublishedQuizzes         int64   `json:"published_quizzes"`
+	QuizAttempts             int64   `json:"quiz_attempts"`
+	QuizAveragePercent       float64 `json:"quiz_average_percent"`
 }
 type activityCount struct {
 	Day   string
