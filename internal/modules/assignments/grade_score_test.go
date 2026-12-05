@@ -9,10 +9,10 @@ import (
 
 func TestGradeRequestScorePresenceAndZero(t *testing.T) {
 	tests := []struct {
-		name      string
-		payload   string
-		wantScore float64
-		wantCode  string
+		name            string
+		payload         string
+		wantScore       float64
+		wantCode        string
 		wantDecodeError bool
 	}{
 		{name: "score omitted", payload: `{}`, wantCode: "ASSIGNMENT_SCORE_REQUIRED"},
