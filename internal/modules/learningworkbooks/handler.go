@@ -1,7 +1,6 @@
 package learningworkbooks
 
 import (
-	"fmt"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -31,7 +30,7 @@ func (h *Handler) template(c *gin.Context) {
 		response.FromError(c, err)
 		return
 	}
-	writeWorkbook(c, "citra-negara-learning-template.xlsx", data)
+	response.WorkbookAttachment(c, "citra-negara-learning-template.xlsx", data)
 }
 
 func (h *Handler) export(c *gin.Context) {
@@ -46,7 +45,7 @@ func (h *Handler) export(c *gin.Context) {
 		response.FromError(c, err)
 		return
 	}
-	writeWorkbook(c, "citra-negara-learning-export.xlsx", data)
+	response.WorkbookAttachment(c, "citra-negara-learning-export.xlsx", data)
 }
 
 func (h *Handler) importWorkbook(c *gin.Context) {
@@ -82,12 +81,4 @@ func (h *Handler) importWorkbook(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusCreated, "Workbook berhasil diimpor sebagai draft", result)
-}
-
-func writeWorkbook(c *gin.Context, name string, data []byte) {
-	c.Header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	c.Header("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", name))
-	c.Header("Cache-Control", "private, no-store")
-	c.Header("X-Content-Type-Options", "nosniff")
-	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
 }

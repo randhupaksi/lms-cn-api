@@ -3,8 +3,9 @@ package learningworkbooks
 import (
 	"bytes"
 	"fmt"
-	"strings"
 	"time"
+
+	"lms-cn-api/internal/xlsxstyle"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -39,7 +40,7 @@ func templateWorkbook() ([]byte, error) {
 		{"Tugas", assignmentHeaders, "Tugas masuk sebagai draft. Tenggat wajib menggunakan waktu WIB pada masa depan. Rubrik opsional ditulis sebagai array JSON."},
 		{"Kuis", quizHeaders, "Satu baris untuk satu pertanyaan. Ulangi judul kuis dan pengaturannya pada semua baris dalam kuis yang sama. Kuis masuk sebagai draft."},
 	} {
-		if err := writeDataSheet(f, sheet.name, sheet.headers, sheet.note, nil); err != nil {
+		if err := writeDataSheet(f, sheet.name, sheet.headers, sheet.note, nil, maxWorkbookRows); err != nil {
 			return nil, err
 		}
 	}
@@ -53,10 +54,7 @@ func templateWorkbook() ([]byte, error) {
 func exportWorkbook(rows workbookRows, courseName string) ([]byte, error) {
 	f := excelize.NewFile()
 	defer f.Close()
-	if err := f.SetSheetName("Sheet1", "Panduan"); err != nil {
-		return nil, err
-	}
-	if err := writeGuide(f); err != nil {
+	if err := f.SetSheetName("Sheet1", "Materi"); err != nil {
 		return nil, err
 	}
 	materialData := make([][]any, 0, len(rows.Materials))
@@ -122,144 +120,12 @@ func writeGuide(f *excelize.File) error {
 	return styleSheet(f, "Panduan", 2, 2, []float64{18, 112})
 }
 
-func writeDataSheet(f *excelize.File, name string, headers []string, note string, rows [][]any) error {
-	if _, err := f.NewSheet(name); err != nil {
-		return err
-	}
-	if err := f.SetCellValue(name, "A1", "CITRA NEGARA LMS · "+strings.ToUpper(name)); err != nil {
-		return err
-	}
-	if err := f.MergeCell(name, "A1", fmt.Sprintf("%s1", colName(len(headers)))); err != nil {
-		return err
-	}
-	if err := f.SetCellValue(name, "A2", note); err != nil {
-		return err
-	}
-	if err := f.MergeCell(name, "A2", fmt.Sprintf("%s2", colName(len(headers)))); err != nil {
-		return err
-	}
-	for index, header := range headers {
-		cell, _ := excelize.CoordinatesToCellName(index+1, 3)
-		if err := f.SetCellValue(name, cell, header); err != nil {
-			return err
-		}
-	}
-	for r, row := range rows {
-		for c, value := range row {
-			cell, _ := excelize.CoordinatesToCellName(c+1, r+4)
-			if err := f.SetCellValue(name, cell, value); err != nil {
-				return err
-			}
-		}
-	}
-	return styleSheet(f, name, len(headers), len(rows)+3, widthsFor(name))
+func writeDataSheet(f *excelize.File, name string, headers []string, note string, rows [][]any, emptyRows ...int) error {
+	return xlsxstyle.WriteTableSheet(f, name, note, headers, rows, widthsFor(name), emptyRows...)
 }
 
 func styleSheet(f *excelize.File, sheet string, columnCount, lastRow int, widths []float64) error {
-	if sheet != "Panduan" && len(widths) < columnCount {
-		return fmt.Errorf("lebar kolom sheet %s tidak lengkap", sheet)
-	}
-	title, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Family: "Aptos Display", Size: 16, Bold: true, Color: "FFFFFF"}, Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"064E3B"}}, Alignment: &excelize.Alignment{Vertical: "center"}})
-	if err != nil {
-		return err
-	}
-	meta, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Family: "Aptos", Size: 10, Color: "36574B"}, Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"E8F2EC"}}, Alignment: &excelize.Alignment{Vertical: "center", WrapText: true}})
-	if err != nil {
-		return err
-	}
-	header, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Family: "Aptos", Size: 10, Bold: true, Color: "FFFFFF"}, Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"176B4A"}}, Alignment: &excelize.Alignment{Vertical: "center", WrapText: true}, Border: []excelize.Border{{Type: "bottom", Color: "A3E635", Style: 2}}})
-	if err != nil {
-		return err
-	}
-	body, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Family: "Aptos", Size: 10, Color: "18352B"}, Alignment: &excelize.Alignment{Vertical: "top", WrapText: true}, Border: []excelize.Border{{Type: "bottom", Color: "D5E4DC", Style: 1}}})
-	if err != nil {
-		return err
-	}
-	alt, err := f.NewStyle(&excelize.Style{Font: &excelize.Font{Family: "Aptos", Size: 10, Color: "18352B"}, Fill: excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"F2F7F3"}}, Alignment: &excelize.Alignment{Vertical: "top", WrapText: true}, Border: []excelize.Border{{Type: "bottom", Color: "D5E4DC", Style: 1}}})
-	if err != nil {
-		return err
-	}
-	lastCol := colName(columnCount)
-	if sheet != "Panduan" {
-		if err := f.SetRowHeight(sheet, 1, 34); err != nil {
-			return err
-		}
-		if err := f.SetRowHeight(sheet, 2, 32); err != nil {
-			return err
-		}
-		if err := f.SetRowHeight(sheet, 3, 30); err != nil {
-			return err
-		}
-		if err := f.SetCellStyle(sheet, "A1", lastCol+"1", title); err != nil {
-			return err
-		}
-		if err := f.SetCellStyle(sheet, "A2", lastCol+"2", meta); err != nil {
-			return err
-		}
-		if err := f.SetCellStyle(sheet, "A3", lastCol+"3", header); err != nil {
-			return err
-		}
-		if lastRow >= 4 {
-			if err := f.SetCellStyle(sheet, "A4", lastCol+fmt.Sprint(lastRow), body); err != nil {
-				return err
-			}
-			for row := 4; row <= lastRow; row += 2 {
-				if err := f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("%s%d", lastCol, row), alt); err != nil {
-					return err
-				}
-			}
-		}
-		if err := f.SetPanes(sheet, &excelize.Panes{Freeze: true, YSplit: 3, TopLeftCell: "A4", ActivePane: "bottomLeft"}); err != nil {
-			return err
-		}
-		if lastRow >= 3 {
-			if err := f.AutoFilter(sheet, fmt.Sprintf("A3:%s%d", lastCol, max(lastRow, 4)), []excelize.AutoFilterOptions{}); err != nil {
-				return err
-			}
-		}
-		for col, width := range widths {
-			column := colName(col + 1)
-			if err := f.SetColWidth(sheet, column, column, width); err != nil {
-				return err
-			}
-		}
-	} else {
-		if err := f.SetRowHeight(sheet, 1, 34); err != nil {
-			return err
-		}
-		if err := f.SetCellStyle(sheet, "A1", "B1", title); err != nil {
-			return err
-		}
-		if err := f.SetCellStyle(sheet, "A2", "B2", meta); err != nil {
-			return err
-		}
-		if err := f.SetCellStyle(sheet, "A3", "B3", header); err != nil {
-			return err
-		}
-		for row := 4; row <= 11; row++ {
-			if row%2 == 0 {
-				if err := f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("B%d", row), alt); err != nil {
-					return err
-				}
-			} else {
-				if err := f.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("B%d", row), body); err != nil {
-					return err
-				}
-			}
-		}
-		if err := f.SetColWidth(sheet, "A", "A", 18); err != nil {
-			return err
-		}
-		if err := f.SetColWidth(sheet, "B", "B", 108); err != nil {
-			return err
-		}
-		for row := 4; row <= 11; row++ {
-			if err := f.SetRowHeight(sheet, row, 36); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+	return xlsxstyle.Apply(f, sheet, columnCount, lastRow, widths)
 }
 
 func widthsFor(name string) []float64 {

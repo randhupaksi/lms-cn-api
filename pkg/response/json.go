@@ -1,6 +1,7 @@
 package response
 
 import (
+	"mime"
 	"net/http"
 
 	"lms-cn-api/pkg/apperror"
@@ -27,6 +28,14 @@ func SuccessWithMeta(c *gin.Context, status int, message string, data, meta any)
 
 func Error(c *gin.Context, status int, code, message string) {
 	c.JSON(status, Envelope{Success: false, Message: message, Code: code})
+}
+
+func WorkbookAttachment(c *gin.Context, name string, data []byte) {
+	c.Header("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name}))
+	c.Header("Cache-Control", "private, no-store")
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Data(http.StatusOK, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", data)
 }
 
 func FromError(c *gin.Context, err error) {
