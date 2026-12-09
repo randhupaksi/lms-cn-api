@@ -13,13 +13,30 @@ type CreateAcademicYearRequest struct {
 	Status   string `json:"status" binding:"required,oneof=active inactive"`
 }
 
+type UpdateAcademicYearRequest struct {
+	Name     string `json:"name" binding:"required,max=80"`
+	StartsOn string `json:"starts_on" binding:"required,datetime=2006-01-02"`
+	EndsOn   string `json:"ends_on" binding:"required,datetime=2006-01-02"`
+	Status   string `json:"status" binding:"required,oneof=active inactive"`
+}
+
 type CreateClassGroupRequest struct {
 	AcademicYearID string `json:"academic_year_id" binding:"required"`
 	Name           string `json:"name" binding:"required,max=80"`
 	GradeLevel     int    `json:"grade_level" binding:"required,min=1,max=12"`
 }
 
+type UpdateClassGroupRequest struct {
+	Name       string `json:"name" binding:"required,max=80"`
+	GradeLevel int    `json:"grade_level" binding:"required,min=1,max=12"`
+}
+
 type CreateSubjectRequest struct {
+	Code string `json:"code" binding:"required,max=32"`
+	Name string `json:"name" binding:"required,max=120"`
+}
+
+type UpdateSubjectRequest struct {
 	Code string `json:"code" binding:"required,max=32"`
 	Name string `json:"name" binding:"required,max=120"`
 }
@@ -29,6 +46,11 @@ type CreateCourseRequest struct {
 	ClassGroupID   string `json:"class_group_id" binding:"required"`
 	SubjectID      string `json:"subject_id" binding:"required"`
 	Name           string `json:"name" binding:"required,max=160"`
+}
+
+type UpdateCourseRequest struct {
+	Name   string `json:"name" binding:"required,max=160"`
+	Status string `json:"status" binding:"required,oneof=active archived"`
 }
 
 type AssignMembersRequest struct {

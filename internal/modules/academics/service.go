@@ -26,8 +26,35 @@ func NewService(repository *Repository, auditRecorder audit.Recorder) *Service {
 	return &Service{repository: repository, audit: auditRecorder}
 }
 
+func requireAcademicManager(actor authz.Principal) error {
+	return actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin))
+}
+
+func mapMutationError(err error, conflictMessage string) error {
+	if errors.Is(err, ErrNotFound) {
+		return apperror.New(http.StatusNotFound, "ACADEMIC_NOT_FOUND", "Data akademik tidak ditemukan")
+	}
+	return mapWriteError(err, conflictMessage)
+}
+
+func mapDeleteError(err error, kind string) error {
+	if errors.Is(err, ErrNotFound) {
+		return apperror.New(http.StatusNotFound, "ACADEMIC_NOT_FOUND", "Data akademik tidak ditemukan")
+	}
+	if errors.Is(err, ErrHasDependencies) {
+		messages := map[string]string{
+			"academic_year": "Tahun ajaran masih memiliki kelas atau course dan tidak dapat dihapus. Nonaktifkan tahun ajaran jika masih perlu disimpan.",
+			"class_group":   "Kelas masih digunakan oleh course dan tidak dapat dihapus.",
+			"subject":       "Mata pelajaran masih digunakan oleh course dan tidak dapat dihapus.",
+			"course":        "Course masih memiliki anggota, soal atau ujian, materi, tugas, kuis, pengumuman, atau riwayat. Arsipkan course jika datanya masih diperlukan.",
+		}
+		return apperror.New(http.StatusConflict, "ACADEMIC_DELETE_BLOCKED", messages[kind])
+	}
+	return apperror.Wrap(http.StatusInternalServerError, "ACADEMIC_DELETE_FAILED", "Data akademik belum dapat dihapus", err)
+}
+
 func (s *Service) CreateAcademicYear(ctx context.Context, actor authz.Principal, request CreateAcademicYearRequest) (AcademicYearResponse, error) {
-	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin)); err != nil {
+	if err := requireAcademicManager(actor); err != nil {
 		return AcademicYearResponse{}, err
 	}
 	startsOn, _ := time.Parse("2006-01-02", request.StartsOn)
@@ -41,6 +68,35 @@ func (s *Service) CreateAcademicYear(ctx context.Context, actor authz.Principal,
 	}
 	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "academic_year.created", EntityType: "academic_year", EntityID: value.ID})
 	return toAcademicYearResponse(value), nil
+}
+
+func (s *Service) UpdateAcademicYear(ctx context.Context, actor authz.Principal, id string, request UpdateAcademicYearRequest) (AcademicYearResponse, error) {
+	if err := requireAcademicManager(actor); err != nil {
+		return AcademicYearResponse{}, err
+	}
+	startsOn, _ := time.Parse("2006-01-02", request.StartsOn)
+	endsOn, _ := time.Parse("2006-01-02", request.EndsOn)
+	if strings.TrimSpace(request.Name) == "" || endsOn.Before(startsOn) {
+		return AcademicYearResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_ACADEMIC_DATES", "Nama dan rentang tanggal tahun ajaran harus valid")
+	}
+	value := AcademicYear{Name: strings.TrimSpace(request.Name), StartsOn: startsOn, EndsOn: endsOn, Status: request.Status}
+	updated, err := s.repository.UpdateAcademicYear(ctx, id, value)
+	if err != nil {
+		return AcademicYearResponse{}, mapMutationError(err, "Tahun ajaran sudah tersedia")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "academic_year.updated", EntityType: "academic_year", EntityID: id})
+	return toAcademicYearResponse(updated), nil
+}
+
+func (s *Service) DeleteAcademicYear(ctx context.Context, actor authz.Principal, id string) error {
+	if err := requireAcademicManager(actor); err != nil {
+		return err
+	}
+	if err := s.repository.DeleteAcademicYear(ctx, id); err != nil {
+		return mapDeleteError(err, "academic_year")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "academic_year.deleted", EntityType: "academic_year", EntityID: id})
+	return nil
 }
 
 func (s *Service) ListAcademicYears(ctx context.Context, actor authz.Principal) ([]AcademicYearResponse, error) {
@@ -59,7 +115,7 @@ func (s *Service) ListAcademicYears(ctx context.Context, actor authz.Principal) 
 }
 
 func (s *Service) CreateClassGroup(ctx context.Context, actor authz.Principal, request CreateClassGroupRequest) (ClassGroupResponse, error) {
-	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin)); err != nil {
+	if err := requireAcademicManager(actor); err != nil {
 		return ClassGroupResponse{}, err
 	}
 	value := ClassGroup{ID: uuid.NewString(), AcademicYearID: request.AcademicYearID, Name: strings.TrimSpace(request.Name), GradeLevel: request.GradeLevel}
@@ -68,6 +124,33 @@ func (s *Service) CreateClassGroup(ctx context.Context, actor authz.Principal, r
 	}
 	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "class_group.created", EntityType: "class_group", EntityID: value.ID})
 	return toClassGroupResponse(value), nil
+}
+
+func (s *Service) UpdateClassGroup(ctx context.Context, actor authz.Principal, id string, request UpdateClassGroupRequest) (ClassGroupResponse, error) {
+	if err := requireAcademicManager(actor); err != nil {
+		return ClassGroupResponse{}, err
+	}
+	value := ClassGroup{Name: strings.TrimSpace(request.Name), GradeLevel: request.GradeLevel}
+	if value.Name == "" {
+		return ClassGroupResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_CLASS_GROUP", "Nama kelas wajib diisi")
+	}
+	updated, err := s.repository.UpdateClassGroup(ctx, id, value)
+	if err != nil {
+		return ClassGroupResponse{}, mapMutationError(err, "Kelas dengan nama tersebut sudah tersedia")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "class_group.updated", EntityType: "class_group", EntityID: id})
+	return toClassGroupResponse(updated), nil
+}
+
+func (s *Service) DeleteClassGroup(ctx context.Context, actor authz.Principal, id string) error {
+	if err := requireAcademicManager(actor); err != nil {
+		return err
+	}
+	if err := s.repository.DeleteClassGroup(ctx, id); err != nil {
+		return mapDeleteError(err, "class_group")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "class_group.deleted", EntityType: "class_group", EntityID: id})
+	return nil
 }
 
 func (s *Service) ListClassGroups(ctx context.Context, actor authz.Principal, yearID string) ([]ClassGroupResponse, error) {
@@ -86,7 +169,7 @@ func (s *Service) ListClassGroups(ctx context.Context, actor authz.Principal, ye
 }
 
 func (s *Service) CreateSubject(ctx context.Context, actor authz.Principal, request CreateSubjectRequest) (SubjectResponse, error) {
-	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin)); err != nil {
+	if err := requireAcademicManager(actor); err != nil {
 		return SubjectResponse{}, err
 	}
 	value := Subject{ID: uuid.NewString(), Code: strings.ToUpper(strings.TrimSpace(request.Code)), Name: strings.TrimSpace(request.Name)}
@@ -95,6 +178,33 @@ func (s *Service) CreateSubject(ctx context.Context, actor authz.Principal, requ
 	}
 	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "subject.created", EntityType: "subject", EntityID: value.ID})
 	return toSubjectResponse(value), nil
+}
+
+func (s *Service) UpdateSubject(ctx context.Context, actor authz.Principal, id string, request UpdateSubjectRequest) (SubjectResponse, error) {
+	if err := requireAcademicManager(actor); err != nil {
+		return SubjectResponse{}, err
+	}
+	value := Subject{Code: strings.ToUpper(strings.TrimSpace(request.Code)), Name: strings.TrimSpace(request.Name)}
+	if value.Code == "" || value.Name == "" {
+		return SubjectResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_SUBJECT", "Kode dan nama mata pelajaran wajib diisi")
+	}
+	updated, err := s.repository.UpdateSubject(ctx, id, value)
+	if err != nil {
+		return SubjectResponse{}, mapMutationError(err, "Mata pelajaran dengan kode atau nama tersebut sudah tersedia")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "subject.updated", EntityType: "subject", EntityID: id})
+	return toSubjectResponse(updated), nil
+}
+
+func (s *Service) DeleteSubject(ctx context.Context, actor authz.Principal, id string) error {
+	if err := requireAcademicManager(actor); err != nil {
+		return err
+	}
+	if err := s.repository.DeleteSubject(ctx, id); err != nil {
+		return mapDeleteError(err, "subject")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "subject.deleted", EntityType: "subject", EntityID: id})
+	return nil
 }
 
 func (s *Service) ListSubjects(ctx context.Context, actor authz.Principal) ([]SubjectResponse, error) {
@@ -113,7 +223,7 @@ func (s *Service) ListSubjects(ctx context.Context, actor authz.Principal) ([]Su
 }
 
 func (s *Service) CreateCourse(ctx context.Context, actor authz.Principal, request CreateCourseRequest) (CourseResponse, error) {
-	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin)); err != nil {
+	if err := requireAcademicManager(actor); err != nil {
 		return CourseResponse{}, err
 	}
 	value := Course{ID: uuid.NewString(), AcademicYearID: request.AcademicYearID, ClassGroupID: request.ClassGroupID, SubjectID: request.SubjectID, Name: strings.TrimSpace(request.Name), Status: "active"}
@@ -126,6 +236,33 @@ func (s *Service) CreateCourse(ctx context.Context, actor authz.Principal, reque
 	}
 	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "course.created", EntityType: "course", EntityID: value.ID})
 	return toCourseResponse(created), nil
+}
+
+func (s *Service) UpdateCourse(ctx context.Context, actor authz.Principal, id string, request UpdateCourseRequest) (CourseResponse, error) {
+	if err := requireAcademicManager(actor); err != nil {
+		return CourseResponse{}, err
+	}
+	name := strings.TrimSpace(request.Name)
+	if name == "" {
+		return CourseResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_COURSE", "Nama course wajib diisi")
+	}
+	updated, err := s.repository.UpdateCourse(ctx, id, Course{Name: name, Status: request.Status})
+	if err != nil {
+		return CourseResponse{}, mapMutationError(err, "Course untuk konteks akademik tersebut sudah tersedia")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "course.updated", EntityType: "course", EntityID: id})
+	return toCourseResponse(updated), nil
+}
+
+func (s *Service) DeleteCourse(ctx context.Context, actor authz.Principal, id string) error {
+	if err := requireAcademicManager(actor); err != nil {
+		return err
+	}
+	if err := s.repository.DeleteCourse(ctx, id); err != nil {
+		return mapDeleteError(err, "course")
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "course.deleted", EntityType: "course", EntityID: id})
+	return nil
 }
 
 func (s *Service) ListCourses(ctx context.Context, actor authz.Principal, page pagination.Request, searches ...string) ([]CourseResponse, int64, error) {

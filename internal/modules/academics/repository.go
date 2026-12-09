@@ -9,9 +9,26 @@ import (
 	"lms-cn-api/pkg/pagination"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrNotFound = errors.New("academic resource not found")
+var ErrHasDependencies = errors.New("academic resource has dependencies")
+var courseDependencyTables = []struct{ table, column string }{
+	{"course_teachers", "course_id"}, {"course_students", "course_id"},
+	{"questions", "course_id"}, {"exams", "course_id"},
+	{"course_materials", "course_id"}, {"assignments", "course_id"},
+	{"practice_quizzes", "course_id"}, {"course_announcements", "course_id"},
+}
+
+func hasDependencies(counts ...int64) bool {
+	for _, count := range counts {
+		if count > 0 {
+			return true
+		}
+	}
+	return false
+}
 
 type Repository struct{ db *gorm.DB }
 
@@ -21,6 +38,46 @@ func (r *Repository) CreateAcademicYear(ctx context.Context, value *AcademicYear
 	return r.db.WithContext(ctx).Create(value).Error
 }
 
+func (r *Repository) UpdateAcademicYear(ctx context.Context, id string, value AcademicYear) (AcademicYear, error) {
+	var current AcademicYear
+	err := r.db.WithContext(ctx).First(&current, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return AcademicYear{}, ErrNotFound
+	}
+	if err != nil {
+		return AcademicYear{}, err
+	}
+	err = r.db.WithContext(ctx).Model(&current).Updates(map[string]any{
+		"name": value.Name, "starts_on": value.StartsOn, "ends_on": value.EndsOn, "status": value.Status,
+	}).Error
+	if err != nil {
+		return AcademicYear{}, err
+	}
+	return valueWithID(r.db.WithContext(ctx), id, &current)
+}
+
+func (r *Repository) DeleteAcademicYear(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current AcademicYear
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		var classes, courses int64
+		if err := tx.Model(&ClassGroup{}).Where("academic_year_id = ?", id).Count(&classes).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&Course{}).Where("academic_year_id = ?", id).Count(&courses).Error; err != nil {
+			return err
+		}
+		if hasDependencies(classes, courses) {
+			return ErrHasDependencies
+		}
+		return tx.Delete(&current).Error
+	})
+}
+
 func (r *Repository) ListAcademicYears(ctx context.Context) ([]AcademicYear, error) {
 	var result []AcademicYear
 	return result, r.db.WithContext(ctx).Order("starts_on DESC").Find(&result).Error
@@ -28,6 +85,42 @@ func (r *Repository) ListAcademicYears(ctx context.Context) ([]AcademicYear, err
 
 func (r *Repository) CreateClassGroup(ctx context.Context, value *ClassGroup) error {
 	return r.db.WithContext(ctx).Create(value).Error
+}
+
+func (r *Repository) UpdateClassGroup(ctx context.Context, id string, value ClassGroup) (ClassGroup, error) {
+	var current ClassGroup
+	err := r.db.WithContext(ctx).First(&current, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ClassGroup{}, ErrNotFound
+	}
+	if err != nil {
+		return ClassGroup{}, err
+	}
+	err = r.db.WithContext(ctx).Model(&current).Updates(map[string]any{"name": value.Name, "grade_level": value.GradeLevel}).Error
+	if err != nil {
+		return ClassGroup{}, err
+	}
+	current.Name, current.GradeLevel = value.Name, value.GradeLevel
+	return current, nil
+}
+
+func (r *Repository) DeleteClassGroup(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current ClassGroup
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		var courses int64
+		if err := tx.Model(&Course{}).Where("class_group_id = ?", id).Count(&courses).Error; err != nil {
+			return err
+		}
+		if hasDependencies(courses) {
+			return ErrHasDependencies
+		}
+		return tx.Delete(&current).Error
+	})
 }
 
 func (r *Repository) ListClassGroups(ctx context.Context, academicYearID string) ([]ClassGroup, error) {
@@ -43,6 +136,42 @@ func (r *Repository) CreateSubject(ctx context.Context, value *Subject) error {
 	return r.db.WithContext(ctx).Create(value).Error
 }
 
+func (r *Repository) UpdateSubject(ctx context.Context, id string, value Subject) (Subject, error) {
+	var current Subject
+	err := r.db.WithContext(ctx).First(&current, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Subject{}, ErrNotFound
+	}
+	if err != nil {
+		return Subject{}, err
+	}
+	err = r.db.WithContext(ctx).Model(&current).Updates(map[string]any{"code": value.Code, "name": value.Name}).Error
+	if err != nil {
+		return Subject{}, err
+	}
+	current.Code, current.Name = value.Code, value.Name
+	return current, nil
+}
+
+func (r *Repository) DeleteSubject(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current Subject
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		var courses int64
+		if err := tx.Model(&Course{}).Where("subject_id = ?", id).Count(&courses).Error; err != nil {
+			return err
+		}
+		if hasDependencies(courses) {
+			return ErrHasDependencies
+		}
+		return tx.Delete(&current).Error
+	})
+}
+
 func (r *Repository) ListSubjects(ctx context.Context) ([]Subject, error) {
 	var result []Subject
 	return result, r.db.WithContext(ctx).Order("name ASC").Find(&result).Error
@@ -50,6 +179,49 @@ func (r *Repository) ListSubjects(ctx context.Context) ([]Subject, error) {
 
 func (r *Repository) CreateCourse(ctx context.Context, value *Course) error {
 	return r.db.WithContext(ctx).Create(value).Error
+}
+
+func (r *Repository) UpdateCourse(ctx context.Context, id string, value Course) (Course, error) {
+	var current Course
+	err := r.db.WithContext(ctx).First(&current, "courses.id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return Course{}, ErrNotFound
+	}
+	if err != nil {
+		return Course{}, err
+	}
+	if err := r.db.WithContext(ctx).Model(&current).Updates(map[string]any{"name": value.Name, "status": value.Status}).Error; err != nil {
+		return Course{}, err
+	}
+	return r.FindCourse(ctx, id)
+}
+
+func (r *Repository) DeleteCourse(ctx context.Context, id string) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current Course
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		for _, dependency := range courseDependencyTables {
+			var count int64
+			if err := tx.Table(dependency.table).Where(dependency.column+" = ?", id).Count(&count).Error; err != nil {
+				return err
+			}
+			if hasDependencies(count) {
+				return ErrHasDependencies
+			}
+		}
+		return tx.Delete(&current).Error
+	})
+}
+
+func valueWithID[T any](db *gorm.DB, id string, value *T) (T, error) {
+	if err := db.First(value, "id = ?", id).Error; err != nil {
+		return *value, err
+	}
+	return *value, nil
 }
 
 func (r *Repository) FindCourse(ctx context.Context, id string) (Course, error) {

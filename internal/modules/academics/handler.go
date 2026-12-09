@@ -20,12 +20,20 @@ func NewHandler(service *Service) *Handler { return &Handler{service: service} }
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/academic-years", h.listAcademicYears)
 	api.POST("/academic-years", h.createAcademicYear)
+	api.PUT("/academic-years/:academicYearID", h.updateAcademicYear)
+	api.DELETE("/academic-years/:academicYearID", h.deleteAcademicYear)
 	api.GET("/class-groups", h.listClassGroups)
 	api.POST("/class-groups", h.createClassGroup)
+	api.PUT("/class-groups/:classGroupID", h.updateClassGroup)
+	api.DELETE("/class-groups/:classGroupID", h.deleteClassGroup)
 	api.GET("/subjects", h.listSubjects)
 	api.POST("/subjects", h.createSubject)
+	api.PUT("/subjects/:subjectID", h.updateSubject)
+	api.DELETE("/subjects/:subjectID", h.deleteSubject)
 	api.GET("/courses", h.listCourses)
 	api.POST("/courses", h.createCourse)
+	api.PUT("/courses/:courseID", h.updateCourse)
+	api.DELETE("/courses/:courseID", h.deleteCourse)
 	api.GET("/courses/:courseID/members", h.courseMembers)
 	api.PUT("/courses/:courseID/teachers", h.assignTeachers)
 	api.PUT("/courses/:courseID/students", h.assignStudents)
@@ -58,6 +66,32 @@ func (h *Handler) createAcademicYear(c *gin.Context) {
 	respond(c, http.StatusCreated, "Tahun ajaran berhasil dibuat", data, err)
 }
 
+func (h *Handler) updateAcademicYear(c *gin.Context) {
+	id, err := request.RequireID(c, "academicYearID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	var body UpdateAcademicYearRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.UpdateAcademicYear(c.Request.Context(), principal, id, body)
+	respond(c, http.StatusOK, "Tahun ajaran berhasil diperbarui", data, err)
+}
+
+func (h *Handler) deleteAcademicYear(c *gin.Context) {
+	id, err := request.RequireID(c, "academicYearID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	err = h.service.DeleteAcademicYear(c.Request.Context(), principal, id)
+	respond(c, http.StatusOK, "Tahun ajaran berhasil dihapus", nil, err)
+}
+
 func (h *Handler) listClassGroups(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	data, err := h.service.ListClassGroups(c.Request.Context(), principal, c.Query("academic_year_id"))
@@ -74,6 +108,32 @@ func (h *Handler) createClassGroup(c *gin.Context) {
 	respond(c, http.StatusCreated, "Kelas berhasil dibuat", data, err)
 }
 
+func (h *Handler) updateClassGroup(c *gin.Context) {
+	id, err := request.RequireID(c, "classGroupID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	var body UpdateClassGroupRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.UpdateClassGroup(c.Request.Context(), principal, id, body)
+	respond(c, http.StatusOK, "Kelas berhasil diperbarui", data, err)
+}
+
+func (h *Handler) deleteClassGroup(c *gin.Context) {
+	id, err := request.RequireID(c, "classGroupID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	err = h.service.DeleteClassGroup(c.Request.Context(), principal, id)
+	respond(c, http.StatusOK, "Kelas berhasil dihapus", nil, err)
+}
+
 func (h *Handler) listSubjects(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	data, err := h.service.ListSubjects(c.Request.Context(), principal)
@@ -88,6 +148,32 @@ func (h *Handler) createSubject(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	data, err := h.service.CreateSubject(c.Request.Context(), principal, body)
 	respond(c, http.StatusCreated, "Mata pelajaran berhasil dibuat", data, err)
+}
+
+func (h *Handler) updateSubject(c *gin.Context) {
+	id, err := request.RequireID(c, "subjectID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	var body UpdateSubjectRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.UpdateSubject(c.Request.Context(), principal, id, body)
+	respond(c, http.StatusOK, "Mata pelajaran berhasil diperbarui", data, err)
+}
+
+func (h *Handler) deleteSubject(c *gin.Context) {
+	id, err := request.RequireID(c, "subjectID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	err = h.service.DeleteSubject(c.Request.Context(), principal, id)
+	respond(c, http.StatusOK, "Mata pelajaran berhasil dihapus", nil, err)
 }
 
 func (h *Handler) listCourses(c *gin.Context) {
@@ -109,6 +195,32 @@ func (h *Handler) createCourse(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	data, err := h.service.CreateCourse(c.Request.Context(), principal, body)
 	respond(c, http.StatusCreated, "Course berhasil dibuat", data, err)
+}
+
+func (h *Handler) updateCourse(c *gin.Context) {
+	id, err := request.RequireID(c, "courseID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	var body UpdateCourseRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.UpdateCourse(c.Request.Context(), principal, id, body)
+	respond(c, http.StatusOK, "Course berhasil diperbarui", data, err)
+}
+
+func (h *Handler) deleteCourse(c *gin.Context) {
+	id, err := request.RequireID(c, "courseID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	err = h.service.DeleteCourse(c.Request.Context(), principal, id)
+	respond(c, http.StatusOK, "Course berhasil dihapus", nil, err)
 }
 
 func (h *Handler) assignTeachers(c *gin.Context) {
