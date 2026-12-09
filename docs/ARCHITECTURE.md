@@ -112,8 +112,8 @@ governance invariants are in
 - Workbook imports validate all rows before writing. Content is created as
   drafts in one database transaction; course ownership and duplicate-title
   checks remain server-side.
-- Governance schedule decisions coordinate exam updates, request state, and
-  audit writes in one transaction; see the governance contract for details.
+- Governance overview, readiness, reporting, settings, and published schedules
+  remain available; schedule-request routes are no longer part of the API.
 
 These boundaries describe how the code is organized; they do not cover every
 domain acceptance rule. When changing a workflow, check its service and tests.

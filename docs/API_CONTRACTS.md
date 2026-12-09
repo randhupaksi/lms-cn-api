@@ -80,6 +80,73 @@ CSV exports and protected material downloads return files instead of the JSON
 envelope. The owning module defines their content types, filenames, size
 limits, and access rules; see the [operations guide](OPERATIONS.md).
 
+## User creation, directory edits and deletion
+
+`POST /users` accepts `identifier`, `full_name`, `role`, and a temporary
+password. The server authorizes the requested role for the actor: admin can
+create teacher/student accounts; principal can create curriculum/admin/
+teacher/student accounts; superadmin can create principal/curriculum/admin/
+teacher/student accounts. The creation endpoint never creates a superadmin
+account. Temporary passwords are 8-72 bytes and new accounts must change them
+at first sign-in. The web UI uses `/admin/users` for the admin teacher/student
+form and `/superadmin/users` for the separate superadmin role selector.
+
+`PATCH /users/:userID` retains the existing `identifier`, `full_name`, and
+`status` fields and also accepts `role` (`teacher` or `student`) and an optional
+`new_password`. The directory editor can only change the role or password of a
+teacher/student account; privileged role changes remain on the separately
+reauthenticated role-change endpoint. Identifiers are trimmed and normalized
+to lowercase, then checked against the unique index. Validation and duplicate
+identifier responses include field errors keyed by the JSON field name.
+
+`GET /users?role=student&include_class_groups=true` returns a `class_groups`
+array derived from the student's existing course enrollments and each course's
+class group. A student may have more than one recorded class or none.
+`class_group_id` filters this list to students enrolled in at least one course
+for that class and is only valid with `role=student`; the endpoint's existing
+actor-role restrictions still apply.
+
+An omitted or empty `new_password` leaves the stored password unchanged. A
+provided password must be 8–72 bytes, is stored as a bcrypt hash, and requires
+the user to change it at sign-in. A password or role update revokes the target's
+active sessions in the same transaction. Role changes are rejected when any
+academic, course, exam, assignment, practice, announcement, or governance
+reference remains.
+
+`DELETE /users/:userID` only removes teacher/student accounts that have no
+academic or workflow references. The check and deletion run in one transaction;
+linked history is never deleted as a side effect. A linked account receives a
+`USER_HAS_LINKED_RECORDS` conflict with guidance to deactivate the account.
+Deleting an eligible account removes its active sessions through the existing
+foreign-key rule and records a `user.deleted` audit event.
+
+## User XLSX workbooks
+
+The following routes use the `/api/v1` prefix and require an authenticated
+actor. They return an XLSX attachment for template/export or the normal JSON
+envelope for preview/import:
+
+| Method / path | Scope and behavior |
+|---|---|
+| `GET /users/import/template?scope=managed` | Admin and superadmin; teacher/student roles only. |
+| `GET /users/import/template?scope=all` | Superadmin only; importable roles follow the existing account-create policy, and superadmin accounts cannot be created by workbook. |
+| `POST /users/import/preview?scope=...` | Multipart `file`; validates the workbook and returns sanitized rows plus per-row errors without writing data. |
+| `POST /users/import?scope=...` | Multipart `file`; repeats validation and creates all accounts in one transaction, or none. |
+| `GET /users/export?scope=...&search=...&role=...` | Exports accounts within the caller's allowed scope and optional list filters. |
+
+Import files must be `.xlsx`, at most 5 MiB and contain no more than 200 data
+rows. The `Pengguna` sheet uses the fixed row-3 headers from the matching
+template. All four import fields must be plain text; numeric identifiers,
+formulas, unsupported sheets, malformed headers, invalid fields, duplicate
+identifiers, and roles outside the existing create policy are reported before
+any account is saved. Preview and error responses never include the temporary
+password. Created accounts use the established forced-password-change flow.
+
+Export is capped at 10,000 rows. It includes account name, identifier, role,
+status, and created/updated timestamps formatted in WIB. Passwords and password
+hashes are never selected or written. Workbook downloads use private
+no-store response headers.
+
 ## Authentication transport
 
 Protected requests send the access token as `Authorization: Bearer <token>`.

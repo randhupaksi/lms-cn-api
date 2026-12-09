@@ -26,10 +26,10 @@ switches are set; otherwise, they report as skipped.
 
 | Layer | Source | Main coverage |
 |---|---|---|
-| Pure unit tests | `internal/**`, `pkg/**` files ending `_test.go` | Token validation, role capabilities, input rules, grading, stable randomization, analytics window shaping, and audit/error privacy. |
+| Pure unit tests | `internal/**`, `pkg/**` files ending `_test.go` | Token validation, role capabilities, user-edit validation and deletion scope, grading, stable randomization, analytics window shaping, and audit/error privacy. |
 | Router and middleware tests | `internal/router/`, `internal/middleware/` | Protected-route defaults, rate limiting, request recovery, and security headers. |
 | Service boundary tests | `internal/modules/**` | Authorization-before-storage, business invariants, safe error paths, and CSV text escaping. |
-| Database integration | `tests/integration/` and opt-in MySQL package tests | Migration replay/concurrency and preservation, role-scoped workflows, session rotation, governance transactions, seed preservation, and read-only aggregate queries. |
+| Database integration | `tests/integration/` and opt-in MySQL package tests | Migration replay/concurrency and preservation, role-scoped workflows, user role/password session revocation, refusal of linked-account deletion, safe deletion of an unlinked synthetic account, governance transactions, seed preservation, and read-only aggregate queries. |
 | CI build checks | `.github/workflows/ci.yml` | Formatting, vet, tests, API build, and a separate MySQL 8.4 integration job. |
 
 ## MySQL checks are opt-in

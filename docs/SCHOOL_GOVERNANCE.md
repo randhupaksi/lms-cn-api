@@ -14,8 +14,8 @@ authoring, grading, and result publication remains unchanged.
 Curriculum is a teaching-staff role with school-wide academic coordination. It
 manages academic structure and can review readiness, quality data, published
 exam schedules, and reports. It can author, grade, and publish only in courses where
-it is explicitly assigned. It cannot manage accounts, audit logs, school
-settings, or approve schedule requests. Superadmin and principal share school
+it is explicitly assigned. It cannot manage accounts, audit logs, or school
+settings. Superadmin and principal share school
 governance; neither bypasses assigned-teacher ownership of learning content,
 grading, or result publication.
 
@@ -26,30 +26,33 @@ grading, or result publication.
 | GET `/school-profile` | Public | Whitelisted school name, motto, support email/message only |
 | GET `/governance/overview` | Superadmin, principal, curriculum | Whole-school counters, role distribution, global exam lifecycle, six upcoming/running exams, quality checks, and 30-day published exam schedule |
 | GET `/governance/exams` | Superadmin, principal, curriculum | Paginated readiness, searchable by title/course |
-| GET `/governance/request-exams` | Staff | Safe exam metadata; teachers are scoped to assigned courses |
 | GET `/governance/quality` | Superadmin, principal, curriculum | Six complete-data counts and at most eight samples per category |
-| GET/POST `/governance/requests` | Staff read; teacher/curriculum/admin create | Teachers create for assigned courses; curriculum/admin can coordinate school-wide; leaders see the whole-school inbox; optional status filter and pagination |
-| POST `/governance/requests/:id/decision` | Superadmin, principal | `decision: approved/rejected`, `note` (10–1000 characters) |
-| POST `/governance/requests/:id/cancel` | Request owner | Cancel a pending request |
 | GET `/governance/agenda` | Superadmin, principal, curriculum | Published exam schedule only; date-only WIB range with exclusive end, maximum 366 days, capped at 500 |
 | GET/PUT `/governance/settings` | Superadmin, principal | Read/save school profile and reporting reference; save requires version and reason |
 | GET `/governance/settings/history` | Superadmin, principal | Last 50 version snapshots with actor name, reason, and date |
 | GET `/governance/reports` | Superadmin, principal, curriculum | Paginated per-course aggregates; optional `year_id` and `class_id` |
 | GET `/governance/reports/export` | Superadmin, principal, curriculum | Same filters, CSV capped at 10,000 courses, spreadsheet-formula protection |
+| POST `/users` | Superadmin, principal, admin | Create with `identifier`, `full_name`, `role`, and temporary password; role assignment is server-checked and never creates superadmin |
 | PATCH `/users/:id/role` | Superadmin | New `role`, `reason`, and `current_password`; revokes target sessions |
 | GET `/users/:id/sessions` | Superadmin | At most 100 active session IDs and timestamps; no hashes/tokens |
 | POST `/users/:id/revoke-sessions` | Superadmin | Revoke target sessions and record audit atomically |
+| PATCH `/users/:id` | Superadmin, principal, admin | Update identity/status; the ordinary directory edit supports only teacher/student role changes and optional password updates, with session revocation for password/role changes |
+| DELETE `/users/:id` | Superadmin, principal, admin | Remove only teacher/student accounts without academic/workflow references; retain audit history, reject linked records without cascading |
 
-Requests use the shared response envelope and pagination metadata. JSON dates
-are RFC3339; user-facing dates are WIB. Calendar entries are derived from
-published exams and are read-only.
+Governance endpoints use the shared response envelope and pagination metadata.
+JSON dates are RFC3339; user-facing dates are WIB. Calendar entries are derived
+from published exams and are read-only. No schedule-request endpoints are
+exposed.
 
 ## Invariants
 
-- Normal admin can list or mutate teacher/student accounts only. It cannot
-  create administrators or manage privileged targets by guessing IDs.
-- Superadmin can create admin/teacher/student accounts. Granting superadmin
-  requires the dedicated role-change action and current-password confirmation.
+- Normal admin can list or mutate teacher/student accounts only. It can create
+  teacher/student accounts, but cannot create administrators or manage
+  privileged targets by guessing IDs.
+- Superadmin can create principal/curriculum/admin/teacher/student accounts
+  from its dedicated user-access page. Creating superadmin remains unavailable;
+  granting that role requires the dedicated role-change action and
+  current-password confirmation.
 - Self-demotion/deactivation is blocked. Privileged mutations lock existing
   superadmin records; at least one active superadmin must remain.
 - Teacher/student role changes are blocked while academic relations/history
@@ -57,14 +60,15 @@ published exams and are read-only.
 - Password reset, deactivation, role change, and session revocation invalidate
   server sessions. Authentication compares token role/password-change state
   with current database state on authenticated requests.
+- Directory role/password edits apply only to teacher/student targets. Role
+  changes are blocked while academic or workflow history references the
+  account; deletion is blocked for linked accounts and leaves academic records
+  intact. Deactivate a linked account instead.
 - Session `last_used_at` means last refresh-session rotation, not last request.
-- Schedule requests contain exam ID, reason, proposed start/end, and a
-  server-owned snapshot of the original schedule. Only one request per exam
-  may be pending.
-- Approval locks the request and exam, rejects self-approval/stale schedules,
-  rechecks the future window and duration, and rejects closed/archived exams
-  or exams with attempts. Exam start uses a compatible shared lock. Repeated
-  decisions conflict; rejection/cancellation does not alter the exam.
+- Exam-schedule requests are outside the supported workflow. Legacy request
+  records remain in the database for history and referential checks, but no API
+  routes expose or mutate them. The development seeder still reads approved
+  records so that refreshing demo dates does not overwrite those schedules.
 - School settings use optimistic version checks and transactional history/audit.
   The passing reference affects report interpretation, not grades/publication.
 - Role, status, credential, schedule, and settings changes are audited
