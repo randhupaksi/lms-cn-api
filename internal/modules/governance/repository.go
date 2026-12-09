@@ -35,11 +35,6 @@ func (r *Repository) Exams(ctx context.Context, page, size int, search, role, us
 	err := q.Select(examSelect).Order("e.starts_at DESC, e.id").Offset((page - 1) * size).Limit(size).Scan(&rows).Error
 	return rows, total, err
 }
-func (r *Repository) Exam(ctx context.Context, id string) (ExamReadiness, error) {
-	var row ExamReadiness
-	err := r.db.WithContext(ctx).Table("exams e").Joins("JOIN courses c ON c.id=e.course_id").Joins("JOIN class_groups cg ON cg.id=c.class_group_id").Select(examSelect).Where("e.id=?", id).Take(&row).Error
-	return row, err
-}
 
 type StateCount struct {
 	Key   string `json:"key"`
@@ -57,7 +52,6 @@ func (r *Repository) Overview(ctx context.Context, now time.Time) (Overview, []S
 	err := r.db.WithContext(ctx).Raw(`SELECT (SELECT COUNT(*) FROM courses WHERE status='active') AS courses,
  (SELECT COUNT(*) FROM class_groups) AS classes,
  (SELECT COUNT(*) FROM attempts WHERE status='in_progress') AS active_attempts,
- (SELECT COUNT(*) FROM governance_requests WHERE status='pending') AS pending_requests,
  (SELECT COUNT(*) FROM results WHERE status<>'published') AS draft_results`).Scan(&result).Error
 	if err != nil {
 		return result, nil, err
@@ -94,22 +88,6 @@ func (r *Repository) Quality(ctx context.Context) ([]QualityGroup, error) {
 	return groups, nil
 }
 
-func (r *Repository) Requests(ctx context.Context, role, userID, status string, page, size int) ([]RequestRow, int64, error) {
-	q := r.db.WithContext(ctx).Table("governance_requests g").Joins("JOIN exams e ON e.id=g.exam_id").Joins("JOIN courses c ON c.id=e.course_id").Joins("JOIN users u ON u.id=g.requester_id").Joins("LEFT JOIN users v ON v.id=g.reviewer_id")
-	if role != "superadmin" && role != "principal" {
-		q = q.Where("g.requester_id=?", userID)
-	}
-	if status != "" {
-		q = q.Where("g.status=?", status)
-	}
-	var total int64
-	if err := q.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	rows := []RequestRow{}
-	err := q.Select("g.id,g.exam_id,g.requester_id,g.reason,g.proposed_starts_at,g.proposed_ends_at,g.original_starts_at,g.original_ends_at,g.status,g.reviewer_id,g.decision_note,g.decided_at,g.created_at,e.title AS exam_title,c.name AS course_name,u.full_name AS requester_name,COALESCE(v.full_name,'') AS reviewer_name").Order("g.created_at DESC, g.id").Offset((page - 1) * size).Limit(size).Scan(&rows).Error
-	return rows, total, err
-}
 func (r *Repository) ExamAgenda(ctx context.Context, from, to time.Time) ([]AgendaItem, error) {
 	rows := []AgendaItem{}
 	err := r.db.WithContext(ctx).Table("exams").Select("id,title,'exam' AS category,starts_at,ends_at").Where("status='published' AND starts_at < ? AND ends_at > ?", to, from).Order("starts_at,id").Limit(500).Scan(&rows).Error

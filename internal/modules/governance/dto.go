@@ -18,16 +18,6 @@ type AgendaItem struct {
 	StartsAt time.Time `json:"starts_at"`
 	EndsAt   time.Time `json:"ends_at"`
 }
-type ScheduleInput struct {
-	ExamID           string    `json:"exam_id" binding:"required,uuid"`
-	Reason           string    `json:"reason" binding:"required,min=10,max=1000"`
-	ProposedStartsAt time.Time `json:"proposed_starts_at" binding:"required"`
-	ProposedEndsAt   time.Time `json:"proposed_ends_at" binding:"required"`
-}
-type DecisionInput struct {
-	Decision string `json:"decision" binding:"required,oneof=approved rejected"`
-	Note     string `json:"note" binding:"required,min=10,max=1000"`
-}
 type ExamReadiness struct {
 	ID                   string    `json:"id"`
 	Title                string    `json:"title"`
@@ -53,17 +43,16 @@ type RoleCount struct {
 	Inactive int64  `json:"inactive"`
 }
 type Overview struct {
-	GeneratedAt     time.Time       `json:"generated_at"`
-	Roles           []RoleCount     `json:"roles" gorm:"-"`
-	Courses         int64           `json:"courses"`
-	Classes         int64           `json:"classes"`
-	ActiveAttempts  int64           `json:"active_attempts"`
-	PendingRequests int64           `json:"pending_requests"`
-	DraftResults    int64           `json:"draft_results"`
-	Exams           []ExamReadiness `json:"exams" gorm:"-"`
-	ExamStates      []StateCount    `json:"exam_states" gorm:"-"`
-	Quality         []QualityGroup  `json:"quality" gorm:"-"`
-	Agenda          []AgendaItem    `json:"agenda" gorm:"-"`
+	GeneratedAt    time.Time       `json:"generated_at"`
+	Roles          []RoleCount     `json:"roles" gorm:"-"`
+	Courses        int64           `json:"courses"`
+	Classes        int64           `json:"classes"`
+	ActiveAttempts int64           `json:"active_attempts"`
+	DraftResults   int64           `json:"draft_results"`
+	Exams          []ExamReadiness `json:"exams" gorm:"-"`
+	ExamStates     []StateCount    `json:"exam_states" gorm:"-"`
+	Quality        []QualityGroup  `json:"quality" gorm:"-"`
+	Agenda         []AgendaItem    `json:"agenda" gorm:"-"`
 }
 type Finding struct {
 	ID    string `json:"id"`
@@ -75,13 +64,6 @@ type QualityGroup struct {
 	Description string    `json:"description"`
 	Count       int64     `json:"count"`
 	Samples     []Finding `json:"samples"`
-}
-type RequestRow struct {
-	ScheduleRequest
-	ExamTitle     string `json:"exam_title"`
-	CourseName    string `json:"course_name"`
-	RequesterName string `json:"requester_name"`
-	ReviewerName  string `json:"reviewer_name"`
 }
 type CourseReport struct {
 	ID                string   `json:"id"`

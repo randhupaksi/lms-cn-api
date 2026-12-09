@@ -25,11 +25,6 @@ func (h *Handler) RegisterPublicRoutes(group *gin.RouterGroup) {
 }
 func (h *Handler) RegisterRoutes(group *gin.RouterGroup) {
 	group.Use(middleware.RequireRoles("superadmin", "principal", "curriculum", "admin", "teacher"))
-	group.GET("/requests", h.requests)
-	group.POST("/requests", h.createRequest)
-	group.POST("/requests/:id/decision", h.decide)
-	group.POST("/requests/:id/cancel", h.cancel)
-	group.GET("/request-exams", h.exams)
 	group.GET("/agenda", h.agenda)
 	owner := group.Group("")
 	owner.Use(middleware.RequireRoles("superadmin", "principal"))
@@ -68,38 +63,6 @@ func (h *Handler) exams(c *gin.Context) {
 		return
 	}
 	response.SuccessWithMeta(c, 200, "Kesiapan ujian berhasil dimuat", v, p.Meta(n))
-}
-func (h *Handler) requests(c *gin.Context) {
-	a, _ := middleware.Principal(c)
-	p := pagination.FromContext(c)
-	v, n, e := h.service.Requests(c.Request.Context(), a, c.Query("status"), p.Page, p.PerPage)
-	if e != nil {
-		response.FromError(c, e)
-		return
-	}
-	response.SuccessWithMeta(c, 200, "Pengajuan berhasil dimuat", v, p.Meta(n))
-}
-func (h *Handler) createRequest(c *gin.Context) {
-	var body ScheduleInput
-	if e := request.BindJSON(c, &body); e != nil {
-		response.FromError(c, e)
-		return
-	}
-	a, _ := middleware.Principal(c)
-	reply(c, nil, h.service.CreateRequest(c.Request.Context(), a, body))
-}
-func (h *Handler) decide(c *gin.Context) {
-	var body DecisionInput
-	if e := request.BindJSON(c, &body); e != nil {
-		response.FromError(c, e)
-		return
-	}
-	a, _ := middleware.Principal(c)
-	reply(c, nil, h.service.Decide(c.Request.Context(), a, c.Param("id"), body))
-}
-func (h *Handler) cancel(c *gin.Context) {
-	a, _ := middleware.Principal(c)
-	reply(c, nil, h.service.Cancel(c.Request.Context(), a, c.Param("id")))
 }
 func (h *Handler) settings(c *gin.Context) {
 	a, _ := middleware.Principal(c)

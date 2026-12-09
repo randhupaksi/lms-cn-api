@@ -28,21 +28,3 @@ type SettingChange struct {
 }
 
 func (SettingChange) TableName() string { return "school_setting_changes" }
-
-type ScheduleRequest struct {
-	ID               string     `json:"id"`
-	ExamID           string     `json:"exam_id"`
-	RequesterID      string     `json:"requester_id"`
-	Reason           string     `json:"reason"`
-	ProposedStartsAt time.Time  `json:"proposed_starts_at"`
-	ProposedEndsAt   time.Time  `json:"proposed_ends_at"`
-	OriginalStartsAt time.Time  `json:"original_starts_at"`
-	OriginalEndsAt   time.Time  `json:"original_ends_at"`
-	Status           string     `json:"status"`
-	ReviewerID       *string    `json:"reviewer_id"`
-	DecisionNote     string     `json:"decision_note"`
-	DecidedAt        *time.Time `json:"decided_at"`
-	CreatedAt        time.Time  `json:"created_at"`
-}
-
-func (ScheduleRequest) TableName() string { return "governance_requests" }

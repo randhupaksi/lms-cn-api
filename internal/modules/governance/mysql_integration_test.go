@@ -14,7 +14,6 @@ import (
 	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/internal/modules/audit"
 	"lms-cn-api/internal/modules/auth"
-	"lms-cn-api/internal/modules/exams"
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"os"
@@ -59,7 +58,7 @@ func TestGovernanceMySQLTransactions(t *testing.T) {
 	teacher := makeUser(users.RoleTeacher)
 	target := makeUser(users.RoleAdmin)
 	actor := authz.Principal{UserID: ownerUser.ID, Role: "superadmin"}
-	teacherActor := authz.Principal{UserID: teacher.ID, Role: "teacher"}
+	// A course assignment gives the teacher the academic history that locks the role.
 	var course academics.Course
 	if err := tx.First(&course).Error; err != nil {
 		t.Fatal("seeded course required")
@@ -67,21 +66,13 @@ func TestGovernanceMySQLTransactions(t *testing.T) {
 	if err := tx.Create(&academics.CourseTeacher{CourseID: course.ID, TeacherID: teacher.ID, AssignedAt: now}).Error; err != nil {
 		t.Fatal("membership fixture failed")
 	}
-	exam := exams.Exam{ID: uuid.NewString(), CourseID: course.ID, AuthorID: teacher.ID, Title: "Fictional governance transaction check", Status: "draft", StartsAt: now.Add(24 * time.Hour), EndsAt: now.Add(26 * time.Hour), DurationMinutes: 60, MaxAttempts: 1, ResultPolicy: "after_publish"}
-	if err := tx.Create(&exam).Error; err != nil {
-		t.Fatal("exam fixture failed")
-	}
 	repo := NewRepository(tx)
-	school := NewService(repo, academics.NewService(academics.NewRepository(tx), audit.NewService(tx)))
+	school := NewService(repo)
 	if _, err := school.Overview(ctx, actor); err != nil {
 		t.Fatalf("overview query: %v", err)
 	}
 	if _, _, err := school.Reports(ctx, actor, "", "", 1, 100); err != nil {
 		t.Fatalf("report query: %v", err)
-	}
-	input := ScheduleInput{ExamID: exam.ID, Reason: "A synthetic schedule change used only for isolated verification.", ProposedStartsAt: now.Add(48 * time.Hour), ProposedEndsAt: now.Add(50 * time.Hour)}
-	if err := school.CreateRequest(ctx, teacherActor, input); err != nil {
-		t.Fatal(err)
 	}
 	assertCode := func(err error, code string) {
 		t.Helper()
@@ -89,23 +80,6 @@ func TestGovernanceMySQLTransactions(t *testing.T) {
 		if !ok || app.Code != code {
 			t.Fatalf("wanted %s", code)
 		}
-	}
-	assertCode(school.CreateRequest(ctx, teacherActor, input), "PENDING_REQUEST_EXISTS")
-	var request ScheduleRequest
-	if err := tx.Where("exam_id=?", exam.ID).First(&request).Error; err != nil {
-		t.Fatal(err)
-	}
-	decision := DecisionInput{Decision: "approved", Note: "Synthetic verification approved after checking the proposed window."}
-	if err := school.Decide(ctx, actor, request.ID, decision); err != nil {
-		t.Fatal(err)
-	}
-	assertCode(school.Decide(ctx, actor, request.ID, decision), "REQUEST_ALREADY_DECIDED")
-	var changed exams.Exam
-	if err := tx.First(&changed, "id=?", exam.ID).Error; err != nil {
-		t.Fatal(err)
-	}
-	if !changed.StartsAt.Equal(input.ProposedStartsAt) {
-		t.Fatal("approval did not update exam atomically")
 	}
 	settings, err := school.Settings(ctx, actor)
 	if err != nil {
@@ -149,10 +123,13 @@ func TestGovernanceMySQLTransactions(t *testing.T) {
 		t.Fatal("current token role denied")
 	}
 	assertCode(userService.ChangeRole(ctx, actor, teacher.ID, roleInput), "ACADEMIC_ROLE_LOCKED")
-	var auditCount int64
-	tx.Table("audit_logs").Where("actor_id=?", actor.UserID).Count(&auditCount)
-	if auditCount < 5 {
-		t.Fatal("sensitive changes missing audit")
+	// Only the accepted changes are audited; rejected and stale writes add nothing.
+	var actions []string
+	if err := tx.Table("audit_logs").Where("actor_id=?", actor.UserID).Order("action").Pluck("action", &actions).Error; err != nil {
+		t.Fatal("audit query failed")
+	}
+	if strings.Join(actions, ",") != "school.settings_updated,user.role_changed" {
+		t.Fatalf("sensitive changes missing audit: %v", actions)
 	}
 	_, err = userService.Update(ctx, actor, actor.UserID, users.UpdateRequest{Status: users.StatusInactive})
 	assertCode(err, "SELF_DEACTIVATION_DENIED")

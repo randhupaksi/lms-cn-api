@@ -7,7 +7,6 @@ import (
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
-	"lms-cn-api/internal/modules/governance"
 	"lms-cn-api/internal/modules/users"
 	"os"
 	"strings"
@@ -30,25 +29,52 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	}
 	sqlDB, _ := db.DB()
 	defer sqlDB.Close()
+	if err := RunMigrations(context.Background(), db, "../../migrations"); err != nil {
+		t.Fatalf("apply test schema: %v", err)
+	}
 	tx := db.Begin()
 	defer tx.Rollback()
+	// The first seed stands in for an earlier development start.
+	if err := SeedDemoData(context.Background(), tx); err != nil {
+		t.Fatalf("initial seed failed: %v", err)
+	}
 	var beforeCount int64
 	tx.Model(&users.User{}).Count(&beforeCount)
 	hash, _ := bcrypt.GenerateFromPassword([]byte("Synthetic-restart-fixture"), bcrypt.MinCost)
 	if err := tx.Model(&users.User{}).Where("id=?", seedID(1)).Updates(map[string]any{"identifier": "fixture.renamed.operator", "full_name": "Fictional Renamed Operator", "status": "inactive", "role": "teacher", "password_hash": string(hash), "must_change_password": true}).Error; err != nil {
 		t.Fatal("account fixture failed")
 	}
-	var request governance.ScheduleRequest
-	if err := tx.First(&request, "id=?", seedID(900100)).Error; err != nil {
-		t.Fatal("seeded request required")
+	// Schedule requests have no API any more, but an approved record from an
+	// earlier release must keep deciding that exam's demo schedule.
+	var exam struct {
+		ID       string
+		AuthorID string
+		StartsAt time.Time
+		EndsAt   time.Time
+	}
+	if err := tx.Table("exams").Order("starts_at DESC").Take(&exam).Error; err != nil {
+		t.Fatal("seeded exam required")
 	}
 	start := time.Now().UTC().AddDate(0, 0, 20).Truncate(time.Second)
-	end := start.Add(2 * time.Hour)
-	if err := tx.Model(&request).Updates(map[string]any{"status": "approved", "proposed_starts_at": start, "proposed_ends_at": end, "decided_at": time.Now().UTC()}).Error; err != nil {
-		t.Fatal("schedule fixture failed")
+	legacyID := seedID(900999)
+	if err := tx.Table("governance_requests").Create(map[string]any{
+		"id": legacyID, "exam_id": exam.ID, "requester_id": exam.AuthorID, "reason": "Synthetic legacy schedule record.",
+		"proposed_starts_at": start, "proposed_ends_at": start.Add(2 * time.Hour),
+		"original_starts_at": exam.StartsAt, "original_ends_at": exam.EndsAt,
+		"status": "approved", "decided_at": time.Now().UTC(),
+	}).Error; err != nil {
+		t.Fatalf("legacy schedule fixture failed: %v", err)
 	}
 	if err := SeedDemoData(context.Background(), tx); err != nil {
-		t.Fatal("restart seed failed")
+		t.Fatalf("restart seed failed: %v", err)
+	}
+	var schedule struct{ StartsAt time.Time }
+	if err := tx.Table("exams").Where("id=?", exam.ID).Take(&schedule).Error; err != nil || !schedule.StartsAt.Equal(start) {
+		t.Fatal("approved legacy schedule was reset")
+	}
+	var legacyCount int64
+	if err := tx.Table("governance_requests").Where("id=? AND status='approved'", legacyID).Count(&legacyCount).Error; err != nil || legacyCount != 1 {
+		t.Fatal("legacy schedule record was not preserved")
 	}
 	var account users.User
 	if err := tx.First(&account, "id=?", seedID(1)).Error; err != nil {
@@ -56,10 +82,6 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	}
 	if account.Identifier != "fixture.renamed.operator" || account.Status != users.StatusInactive || account.Role != users.RoleTeacher || account.PasswordHash != string(hash) || !account.MustChangePassword {
 		t.Fatal("governed account was reset")
-	}
-	var schedule struct{ StartsAt time.Time }
-	if err := tx.Table("exams").Where("id=?", request.ExamID).Take(&schedule).Error; err != nil || !schedule.StartsAt.Equal(start) {
-		t.Fatal("approved schedule was reset")
 	}
 	var afterCount int64
 	tx.Model(&users.User{}).Count(&afterCount)

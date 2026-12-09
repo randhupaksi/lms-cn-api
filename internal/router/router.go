@@ -66,7 +66,7 @@ func New(cfg *config.Config, db *gorm.DB) (*Engine, error) {
 	analyticsService := analytics.NewService(analytics.NewRepository(db), academicsService)
 
 	api := engine.Group(cfg.APIPrefix)
-	governance.NewHandler(governance.NewService(governance.NewRepository(db), academicsService)).RegisterPublicRoutes(api)
+	governance.NewHandler(governance.NewService(governance.NewRepository(db))).RegisterPublicRoutes(api)
 	api.GET("/health", func(c *gin.Context) {
 		sqlDB, err := db.DB()
 		if err != nil || sqlDB.PingContext(c.Request.Context()) != nil {
@@ -97,7 +97,7 @@ func New(cfg *config.Config, db *gorm.DB) (*Engine, error) {
 	learning.NewHandler(learning.NewService(learning.NewRepository(db), academicsService, auditService)).RegisterRoutes(protected.Group("/learning"))
 	learningworkbooks.NewHandler(learningworkbooks.NewService(db, academicsService, auditService)).RegisterRoutes(protected.Group("/learning/workbooks"))
 	analytics.NewHandler(analyticsService).RegisterRoutes(protected.Group("/analytics"))
-	governance.NewHandler(governance.NewService(governance.NewRepository(db), academicsService)).RegisterRoutes(protected.Group("/governance"))
+	governance.NewHandler(governance.NewService(governance.NewRepository(db))).RegisterRoutes(protected.Group("/governance"))
 
 	student := protected.Group("/student")
 	student.Use(middleware.RequireRoles(string(users.RoleStudent)))

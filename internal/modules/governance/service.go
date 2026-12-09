@@ -3,7 +3,6 @@ package governance
 import (
 	"context"
 	"errors"
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"lms-cn-api/internal/authz"
 	"lms-cn-api/pkg/apperror"
@@ -12,17 +11,13 @@ import (
 	"time"
 )
 
-type CourseAccess interface {
-	RequireCourseManager(context.Context, authz.Principal, string) error
-}
 type Service struct {
 	repository *Repository
-	courses    CourseAccess
 	now        func() time.Time
 }
 
-func NewService(repository *Repository, courses CourseAccess) *Service {
-	return &Service{repository: repository, courses: courses, now: time.Now}
+func NewService(repository *Repository) *Service {
+	return &Service{repository: repository, now: time.Now}
 }
 func owner(actor authz.Principal) error { return actor.RequireRole("superadmin", "principal") }
 func academicCoordinator(actor authz.Principal) error {
@@ -53,9 +48,6 @@ func failure(err error) error {
 	}
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return apperror.New(404, "GOVERNANCE_NOT_FOUND", "Data tidak ditemukan")
-	}
-	if errors.Is(err, gorm.ErrDuplicatedKey) {
-		return apperror.New(409, "PENDING_REQUEST_EXISTS", "Ujian ini sudah memiliki pengajuan yang menunggu keputusan")
 	}
 	return apperror.Wrap(500, "GOVERNANCE_FAILED", "Data tata kelola belum dapat diproses", err)
 }
@@ -125,86 +117,6 @@ func (s *Service) Quality(ctx context.Context, a authz.Principal) ([]QualityGrou
 	}
 	v, e := s.repository.Quality(ctx)
 	return v, failure(e)
-}
-func (s *Service) Requests(ctx context.Context, a authz.Principal, status string, page, size int) ([]RequestRow, int64, error) {
-	if err := staff(a); err != nil {
-		return nil, 0, err
-	}
-	if status != "" && status != "pending" && status != "approved" && status != "rejected" && status != "cancelled" {
-		return nil, 0, apperror.New(422, "INVALID_STATUS", "Status pengajuan tidak valid")
-	}
-	v, n, e := s.repository.Requests(ctx, a.Role, a.UserID, status, page, size)
-	return v, n, failure(e)
-}
-func validateSchedule(exam ExamReadiness, start, end, now time.Time) error {
-	if (exam.Status != "draft" && exam.Status != "published") || exam.AttemptCount > 0 {
-		return apperror.New(409, "EXAM_SCHEDULE_LOCKED", "Jadwal tidak dapat diubah setelah ada attempt atau ujian ditutup")
-	}
-	if !start.After(now) || !end.After(start) || end.Sub(start) < time.Duration(exam.DurationMinutes)*time.Minute {
-		return apperror.New(422, "INVALID_SCHEDULE", "Jadwal harus di masa depan dan jendelanya cukup untuk durasi ujian")
-	}
-	return nil
-}
-func (s *Service) CreateRequest(ctx context.Context, a authz.Principal, input ScheduleInput) error {
-	if err := a.RequireRole("teacher", "curriculum", "admin"); err != nil {
-		return err
-	}
-	if len([]rune(strings.TrimSpace(input.Reason))) < 10 {
-		return apperror.New(422, "REQUEST_REASON_REQUIRED", "Alasan pengajuan minimal 10 karakter")
-	}
-	row, err := s.repository.Exam(ctx, input.ExamID)
-	if err != nil {
-		return failure(err)
-	}
-	if !a.CanCoordinateAcademics() {
-		if err = s.courses.RequireCourseManager(ctx, a, row.CourseID); err != nil {
-			return err
-		}
-	}
-	value := ScheduleRequest{ID: uuid.NewString(), ExamID: input.ExamID, RequesterID: a.UserID, Reason: strings.TrimSpace(input.Reason), ProposedStartsAt: input.ProposedStartsAt.UTC(), ProposedEndsAt: input.ProposedEndsAt.UTC(), Status: "pending", CreatedAt: s.now().UTC()}
-	return failure(s.repository.CreateRequest(ctx, value, func(exam ExamReadiness) error {
-		return validateSchedule(exam, value.ProposedStartsAt, value.ProposedEndsAt, s.now().UTC())
-	}))
-}
-func validateDecision(value ScheduleRequest, exam ExamReadiness, actorID, status string, now time.Time) error {
-	if value.Status != "pending" {
-		return apperror.New(409, "REQUEST_ALREADY_DECIDED", "Pengajuan ini sudah diproses")
-	}
-	if status == "cancelled" {
-		if value.RequesterID != actorID {
-			return apperror.New(403, "REQUEST_NOT_OWNED", "Hanya pengaju dapat membatalkan pengajuan")
-		}
-		return nil
-	}
-	if value.RequesterID == actorID {
-		return apperror.New(403, "SELF_APPROVAL_DENIED", "Pengajuan sendiri harus ditinjau pimpinan lain")
-	}
-	if status == "approved" {
-		if !value.OriginalStartsAt.Equal(exam.StartsAt) || !value.OriginalEndsAt.Equal(exam.EndsAt) {
-			return apperror.New(409, "EXAM_SCHEDULE_CHANGED", "Jadwal ujian telah berubah sejak pengajuan dibuat. Ajukan ulang.")
-		}
-		return validateSchedule(exam, value.ProposedStartsAt, value.ProposedEndsAt, now)
-	}
-	return nil
-}
-func (s *Service) Decide(ctx context.Context, a authz.Principal, id string, input DecisionInput) error {
-	if err := owner(a); err != nil {
-		return err
-	}
-	if len([]rune(strings.TrimSpace(input.Note))) < 10 {
-		return apperror.New(422, "DECISION_NOTE_REQUIRED", "Catatan keputusan minimal 10 karakter")
-	}
-	return failure(s.repository.Decide(ctx, id, a.UserID, input.Decision, strings.TrimSpace(input.Note), s.now().UTC(), func(v ScheduleRequest, e ExamReadiness) error {
-		return validateDecision(v, e, a.UserID, input.Decision, s.now().UTC())
-	}))
-}
-func (s *Service) Cancel(ctx context.Context, a authz.Principal, id string) error {
-	if err := staff(a); err != nil {
-		return err
-	}
-	return failure(s.repository.Decide(ctx, id, a.UserID, "cancelled", "Dibatalkan oleh pengaju", s.now().UTC(), func(v ScheduleRequest, e ExamReadiness) error {
-		return validateDecision(v, e, a.UserID, "cancelled", s.now().UTC())
-	}))
 }
 func (s *Service) Agenda(ctx context.Context, a authz.Principal, from, to time.Time) ([]AgendaItem, error) {
 	if err := academicCoordinator(a); err != nil {
