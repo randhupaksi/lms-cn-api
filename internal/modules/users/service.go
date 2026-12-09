@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"lms-cn-api/internal/authz"
 	"lms-cn-api/internal/modules/audit"
@@ -31,17 +32,8 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 	if len(request.TemporaryPassword) > 72 {
 		return Response{}, apperror.New(http.StatusUnprocessableEntity, "PASSWORD_TOO_LONG", "Password sementara maksimal 72 byte")
 	}
-	if request.Role == RolePrincipal && actor.Role != string(RoleSuperadmin) {
-		return Response{}, apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Hanya superadmin dapat membuat akun kepala sekolah")
-	}
-	if request.Role == RoleAdmin && actor.Role == string(RoleAdmin) {
-		return Response{}, apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Hanya superadmin atau kepala sekolah dapat membuat administrator")
-	}
-	if request.Role == RoleCurriculum && actor.Role != string(RoleSuperadmin) && actor.Role != string(RolePrincipal) {
-		return Response{}, apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Hanya superadmin atau kepala sekolah dapat membuat akun guru kurikulum")
-	}
-	if request.Role != RolePrincipal && request.Role != RoleCurriculum && request.Role != RoleAdmin && request.Role != RoleTeacher && request.Role != RoleStudent {
-		return Response{}, apperror.New(422, "INVALID_CREATE_ROLE", "Role akun baru tidak valid")
+	if err := requireCreateRole(actor, request.Role); err != nil {
+		return Response{}, err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(request.TemporaryPassword), bcrypt.DefaultCost)
 	if err != nil {
@@ -61,8 +53,27 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 	return ToResponse(user), nil
 }
 
-func (s *Service) List(ctx context.Context, actor authz.Principal, page pagination.Request, search, role string) ([]Response, int64, error) {
+func requireCreateRole(actor authz.Principal, role Role) error {
+	if role == RolePrincipal && actor.Role != string(RoleSuperadmin) {
+		return apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Hanya superadmin dapat membuat akun kepala sekolah")
+	}
+	if role == RoleAdmin && actor.Role == string(RoleAdmin) {
+		return apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Hanya superadmin atau kepala sekolah dapat membuat administrator")
+	}
+	if role == RoleCurriculum && actor.Role != string(RoleSuperadmin) && actor.Role != string(RolePrincipal) {
+		return apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Hanya superadmin atau kepala sekolah dapat membuat akun guru kurikulum")
+	}
+	if role != RolePrincipal && role != RoleCurriculum && role != RoleAdmin && role != RoleTeacher && role != RoleStudent {
+		return apperror.New(http.StatusUnprocessableEntity, "INVALID_CREATE_ROLE", "Role akun baru tidak valid")
+	}
+	return nil
+}
+
+func (s *Service) List(ctx context.Context, actor authz.Principal, page pagination.Request, search, role, scope, classGroupID string, includeClassGroups bool) ([]Response, int64, error) {
 	if err := actor.RequireRole(string(RoleSuperadmin), string(RolePrincipal), string(RoleAdmin)); err != nil {
+		return nil, 0, err
+	}
+	if err := authorizeUserListScope(actor, scope, role); err != nil {
 		return nil, 0, err
 	}
 	if actor.Role == string(RolePrincipal) && role != "" && role != string(RoleCurriculum) && role != string(RoleAdmin) && role != string(RoleTeacher) && role != string(RoleStudent) {
@@ -71,25 +82,88 @@ func (s *Service) List(ctx context.Context, actor authz.Principal, page paginati
 	if actor.Role == string(RoleAdmin) && role != "" && role != string(RoleTeacher) && role != string(RoleStudent) {
 		return nil, 0, apperror.New(http.StatusForbidden, "ROLE_ACCESS_DENIED", "Administrator hanya dapat melihat akun guru dan siswa")
 	}
-	users, total, err := s.repository.List(ctx, page, search, role, Role(actor.Role))
+	if err := validateUserClassFilter(role, classGroupID); err != nil {
+		return nil, 0, err
+	}
+	users, total, err := s.repository.List(ctx, page, search, role, Role(actor.Role), scope, classGroupID)
 	if err != nil {
 		return nil, 0, apperror.Wrap(http.StatusInternalServerError, "USERS_READ_FAILED", "Gagal memuat pengguna", err)
+	}
+	studentIDs := make([]string, 0, len(users))
+	for _, user := range users {
+		if user.Role == RoleStudent {
+			studentIDs = append(studentIDs, user.ID)
+		}
+	}
+	classGroupsByStudent := make(map[string][]StudentClassGroup)
+	if includeClassGroups {
+		classGroupsByStudent, err = s.repository.StudentClassGroups(ctx, studentIDs)
+		if err != nil {
+			return nil, 0, apperror.Wrap(http.StatusInternalServerError, "STUDENT_CLASSES_READ_FAILED", "Gagal memuat kelas siswa", err)
+		}
 	}
 	result := make([]Response, len(users))
 	for index, user := range users {
 		result[index] = ToResponse(user)
+		if user.Role == RoleStudent {
+			result[index].ClassGroups = classGroupsByStudent[user.ID]
+		}
 	}
 	return result, total, nil
+}
+
+func validateUserClassFilter(role, classGroupID string) error {
+	if classGroupID != "" && role != string(RoleStudent) {
+		return apperror.New(http.StatusBadRequest, "CLASS_FILTER_REQUIRES_STUDENTS", "Filter kelas hanya tersedia saat memuat akun siswa.")
+	}
+	return nil
+}
+
+func authorizeUserListScope(actor authz.Principal, scope, role string) error {
+	if scope == "" {
+		return nil
+	}
+	if scope != string(UserWorkbookManaged) {
+		return apperror.New(http.StatusBadRequest, "USER_LIST_SCOPE_INVALID", "Cakupan daftar pengguna tidak valid.")
+	}
+	if actor.Role != string(RoleAdmin) && actor.Role != string(RoleSuperadmin) {
+		return apperror.New(http.StatusForbidden, "USER_LIST_SCOPE_DENIED", "Cakupan direktori ini hanya tersedia untuk admin atau superadmin.")
+	}
+	if role != "" && role != string(RoleTeacher) && role != string(RoleStudent) {
+		return apperror.New(http.StatusForbidden, "USER_LIST_ROLE_DENIED", "Direktori ini hanya memuat akun guru dan siswa.")
+	}
+	return nil
 }
 
 func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, request UpdateRequest) (Response, error) {
 	if err := actor.RequireRole(string(RoleSuperadmin), string(RolePrincipal), string(RoleAdmin)); err != nil {
 		return Response{}, err
 	}
+	if err := validateUpdateRequest(request); err != nil {
+		return Response{}, err
+	}
+	passwordHash := ""
+	if request.NewPassword != "" {
+		hash, err := bcrypt.GenerateFromPassword([]byte(request.NewPassword), bcrypt.DefaultCost)
+		if err != nil {
+			return Response{}, apperror.Wrap(http.StatusInternalServerError, "PASSWORD_HASH_FAILED", "Gagal menyiapkan credential", err)
+		}
+		passwordHash = string(hash)
+	}
 	var result *User
-	err := s.repository.Mutate(ctx, id, request.Status == StatusInactive, func(repo *Repository, user *User) error {
+	metadata := map[string]any{"status": request.Status}
+	if request.NewPassword != "" {
+		metadata["password_changed"] = true
+	}
+	revokeSessions := request.Status == StatusInactive || request.Role != "" || request.NewPassword != ""
+	err := s.repository.Mutate(ctx, id, revokeSessions, func(repo *Repository, user *User) error {
 		if err := canManageTarget(actor, *user); err != nil {
 			return err
+		}
+		if request.Role != "" || request.NewPassword != "" {
+			if err := requireManagedAccount(user.Role); err != nil {
+				return err
+			}
 		}
 		if user.ID == actor.UserID && request.Status == StatusInactive {
 			return apperror.New(http.StatusConflict, "SELF_DEACTIVATION_DENIED", "Akun sendiri tidak dapat dinonaktifkan")
@@ -99,6 +173,24 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 		}
 		if request.FullName != "" {
 			user.FullName = strings.TrimSpace(request.FullName)
+		}
+		if request.Role != "" && request.Role != user.Role {
+			linked, err := repo.HasAcademicRecords(ctx, *user)
+			if err != nil {
+				return err
+			}
+			if linked {
+				return apperror.WithFields(http.StatusConflict, "ACADEMIC_ROLE_LOCKED", "Akun masih memiliki relasi atau riwayat akademik. Gunakan akun terpisah untuk role baru.", map[string][]string{
+					"role": {"Role tidak dapat diubah karena akun masih memiliki relasi atau riwayat akademik."},
+				})
+			}
+			metadata["role_from"] = user.Role
+			metadata["role_to"] = request.Role
+			user.Role = request.Role
+		}
+		if passwordHash != "" {
+			user.PasswordHash = passwordHash
+			user.MustChangePassword = true
 		}
 		if request.Status != "" {
 			user.Status = request.Status
@@ -110,11 +202,95 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 		}
 		result = user
 		return nil
-	}, audit.Record{ActorID: actor.UserID, Action: "user.updated", EntityType: "user", EntityID: id, Metadata: map[string]any{"status": request.Status}})
+	}, audit.Record{ActorID: actor.UserID, Action: "user.updated", EntityType: "user", EntityID: id, Metadata: metadata})
 	if err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return Response{}, apperror.WithFields(http.StatusConflict, "IDENTIFIER_EXISTS", "Username sudah digunakan.", map[string][]string{
+				"identifier": {"Username ini sudah digunakan."},
+			})
+		}
 		return Response{}, mutationError(err)
 	}
 	return ToResponse(*result), nil
+}
+
+func validateUpdateRequest(request UpdateRequest) error {
+	fields := make(map[string][]string)
+	if request.FullName != "" {
+		length := utf8.RuneCountInString(strings.TrimSpace(request.FullName))
+		if length < 2 || length > 160 {
+			fields["full_name"] = append(fields["full_name"], "Nama lengkap harus berisi 2–160 karakter.")
+		}
+	}
+	if request.Identifier != "" {
+		length := utf8.RuneCountInString(strings.TrimSpace(request.Identifier))
+		if length < 3 || length > 64 {
+			fields["identifier"] = append(fields["identifier"], "Username harus berisi 3–64 karakter.")
+		}
+	}
+	if request.NewPassword != "" {
+		if utf8.RuneCountInString(request.NewPassword) < 8 {
+			fields["new_password"] = append(fields["new_password"], "Password baru minimal 8 karakter.")
+		}
+		if len([]byte(request.NewPassword)) > 72 {
+			fields["new_password"] = append(fields["new_password"], "Password baru maksimal 72 byte.")
+		}
+	}
+	if request.Role != "" && !isManagedRole(request.Role) {
+		fields["role"] = append(fields["role"], "Role melalui formulir ini hanya dapat berupa guru atau siswa.")
+	}
+	if request.Status != "" && request.Status != StatusActive && request.Status != StatusInactive {
+		fields["status"] = append(fields["status"], "Status akun tidak valid.")
+	}
+	if len(fields) > 0 {
+		return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Periksa kembali data pengguna.", fields)
+	}
+	return nil
+}
+
+func isManagedRole(role Role) bool { return role == RoleTeacher || role == RoleStudent }
+
+func requireManagedAccount(role Role) error {
+	if !isManagedRole(role) {
+		return apperror.New(http.StatusForbidden, "MANAGED_ACCOUNT_EDIT_DENIED", "Formulir ini hanya dapat mengubah kata sandi atau role akun guru dan siswa.")
+	}
+	return nil
+}
+
+func canDeleteTarget(actor authz.Principal, target User) error {
+	if target.ID == actor.UserID {
+		return apperror.New(http.StatusConflict, "SELF_DELETION_DENIED", "Akun sendiri tidak dapat dihapus")
+	}
+	if err := canManageTarget(actor, target); err != nil {
+		return err
+	}
+	if !isManagedRole(target.Role) {
+		return apperror.New(http.StatusForbidden, "USER_DELETE_SCOPE_DENIED", "Dari direktori ini, hanya akun guru atau siswa yang dapat dihapus")
+	}
+	return nil
+}
+
+func (s *Service) Delete(ctx context.Context, actor authz.Principal, id string) error {
+	if err := actor.RequireRole(string(RoleSuperadmin), string(RolePrincipal), string(RoleAdmin)); err != nil {
+		return err
+	}
+	err := s.repository.DeleteUnlinked(ctx, id, func(target User) error {
+		return canDeleteTarget(actor, target)
+	}, audit.Record{ActorID: actor.UserID, Action: "user.deleted", EntityType: "user", EntityID: id})
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, ErrNotFound) {
+		return apperror.New(http.StatusNotFound, "USER_NOT_FOUND", "Pengguna tidak ditemukan")
+	}
+	if errors.Is(err, ErrAcademicRecords) || errors.Is(err, gorm.ErrForeignKeyViolated) {
+		return apperror.New(http.StatusConflict, "USER_HAS_LINKED_RECORDS", "Pengguna masih memiliki relasi atau riwayat akademik sehingga tidak dapat dihapus. Nonaktifkan akun agar riwayat tetap tersimpan.")
+	}
+	var app *apperror.Error
+	if errors.As(err, &app) {
+		return err
+	}
+	return apperror.Wrap(http.StatusInternalServerError, "USER_DELETE_FAILED", "Pengguna belum dapat dihapus. Periksa kembali status dan relasi akun.", err)
 }
 
 func (s *Service) ResetCredential(ctx context.Context, actor authz.Principal, id string, request ResetCredentialRequest) error {

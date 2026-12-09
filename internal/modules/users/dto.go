@@ -10,9 +10,11 @@ type CreateRequest struct {
 }
 
 type UpdateRequest struct {
-	Identifier string `json:"identifier" binding:"omitempty,min=3,max=64"`
-	FullName   string `json:"full_name" binding:"omitempty,min=2,max=160"`
-	Status     Status `json:"status" binding:"omitempty,oneof=active inactive"`
+	Identifier  string `json:"identifier" binding:"omitempty"`
+	FullName    string `json:"full_name" binding:"omitempty"`
+	Role        Role   `json:"role" binding:"omitempty"`
+	NewPassword string `json:"new_password" binding:"omitempty"`
+	Status      Status `json:"status" binding:"omitempty"`
 }
 
 type ResetCredentialRequest struct {
@@ -32,15 +34,23 @@ type SessionResponse struct {
 	ExpiresAt  time.Time `json:"expires_at"`
 }
 
+type StudentClassGroup struct {
+	ID               string `json:"id"`
+	Name             string `json:"name"`
+	GradeLevel       int    `json:"grade_level"`
+	AcademicYearName string `json:"academic_year_name"`
+}
+
 type Response struct {
-	ID                 string    `json:"id"`
-	Identifier         string    `json:"identifier"`
-	FullName           string    `json:"full_name"`
-	Role               Role      `json:"role"`
-	Status             Status    `json:"status"`
-	MustChangePassword bool      `json:"must_change_password"`
-	CreatedAt          time.Time `json:"created_at"`
-	UpdatedAt          time.Time `json:"updated_at"`
+	ID                 string              `json:"id"`
+	Identifier         string              `json:"identifier"`
+	FullName           string              `json:"full_name"`
+	Role               Role                `json:"role"`
+	Status             Status              `json:"status"`
+	MustChangePassword bool                `json:"must_change_password"`
+	ClassGroups        []StudentClassGroup `json:"class_groups,omitempty"`
+	CreatedAt          time.Time           `json:"created_at"`
+	UpdatedAt          time.Time           `json:"updated_at"`
 }
 
 func ToResponse(user User) Response {

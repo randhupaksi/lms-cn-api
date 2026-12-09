@@ -18,7 +18,12 @@ func NewHandler(service *Service) *Handler { return &Handler{service: service} }
 func (h *Handler) RegisterRoutes(group *gin.RouterGroup) {
 	group.GET("", h.list)
 	group.POST("", h.create)
+	group.GET("/import/template", h.userWorkbookTemplate)
+	group.POST("/import/preview", h.previewUserWorkbook)
+	group.POST("/import", h.importUserWorkbook)
+	group.GET("/export", h.exportUserWorkbook)
 	group.PATCH("/:userID", h.update)
+	group.DELETE("/:userID", h.delete)
 	group.POST("/:userID/reset-credential", h.resetCredential)
 	group.PATCH("/:userID/role", h.changeRole)
 	group.GET("/:userID/sessions", h.sessions)
@@ -59,7 +64,7 @@ func (h *Handler) revokeSessions(c *gin.Context) {
 func (h *Handler) list(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	page := pagination.FromContext(c)
-	result, total, err := h.service.List(c.Request.Context(), principal, page, c.Query("search"), c.Query("role"))
+	result, total, err := h.service.List(c.Request.Context(), principal, page, c.Query("search"), c.Query("role"), c.Query("scope"), c.Query("class_group_id"), c.Query("include_class_groups") == "true")
 	if err != nil {
 		response.FromError(c, err)
 		return
@@ -100,6 +105,20 @@ func (h *Handler) update(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusOK, "Pengguna berhasil diperbarui", result)
+}
+
+func (h *Handler) delete(c *gin.Context) {
+	userID, err := request.RequireID(c, "userID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	if err := h.service.Delete(c.Request.Context(), principal, userID); err != nil {
+		response.FromError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Pengguna berhasil dihapus", nil)
 }
 
 func (h *Handler) resetCredential(c *gin.Context) {

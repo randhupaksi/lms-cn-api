@@ -1,0 +1,288 @@
+package users
+
+import (
+	"archive/zip"
+	"bytes"
+	"encoding/json"
+	"io"
+	"strings"
+	"testing"
+	"time"
+
+	"lms-cn-api/internal/authz"
+
+	"github.com/xuri/excelize/v2"
+)
+
+func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
+	const secretPassword = "Synthetic-password-2026"
+	template, err := userWorkbookTemplate(UserWorkbookManaged)
+	if err != nil {
+		t.Fatalf("create synthetic template: %v", err)
+	}
+	assertNoWorkbookAutoFilters(t, template)
+	guide := zipEntry(t, template, "xl/worksheets/sheet1.xml")
+	if !bytes.Contains(guide, []byte(`ref="A1:B1"`)) || !bytes.Contains(guide, []byte(`ref="A2:B2"`)) {
+		t.Fatal("guide title and description should span the two guide columns")
+	}
+	input := openSyntheticWorkbook(t, template)
+	if got := strings.Join(input.GetSheetList(), "|"); got != "Panduan|Pengguna" {
+		t.Fatalf("import template should retain its guide and data sheets, got %q", got)
+	}
+	assertUserTableLayout(t, input, "Pengguna", "D")
+	for cell, value := range map[string]any{
+		"A4": "Guru Uji Sintetis", "B4": "Synthetic.001", "C4": "teacher", "D4": secretPassword,
+	} {
+		if err := input.SetCellValue("Pengguna", cell, value); err != nil {
+			t.Fatalf("write synthetic import row: %v", err)
+		}
+	}
+	inputBuffer, err := input.WriteToBuffer()
+	if err != nil {
+		t.Fatalf("serialize synthetic import: %v", err)
+	}
+	if err := input.Close(); err != nil {
+		t.Fatalf("close synthetic import: %v", err)
+	}
+	parsed, err := parseUserWorkbook(inputBuffer.Bytes())
+	if err != nil {
+		t.Fatalf("parse synthetic import: %v", err)
+	}
+	if len(parsed) != 1 || parsed[0].identifier != "synthetic.001" || parsed[0].fullName != "Guru Uji Sintetis" || parsed[0].temporaryPass != secretPassword {
+		t.Fatalf("synthetic import did not round-trip: %#v", parsed)
+	}
+	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	preview := validateUserImportRows(admin, UserWorkbookManaged, parsed, map[string]struct{}{})
+	if !preview.Valid || preview.ValidRows != 1 || preview.Rows[0].Role != string(RoleTeacher) {
+		t.Fatalf("expected a valid sanitized preview, got %#v", preview)
+	}
+	previewJSON, err := json.Marshal(preview)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(previewJSON, []byte(secretPassword)) {
+		t.Fatal("preview exposed the synthetic temporary password")
+	}
+
+	createdAt := time.Date(2026, 12, 7, 18, 30, 0, 0, time.UTC)
+	updatedAt := time.Date(2026, 12, 8, 1, 15, 0, 0, time.UTC)
+	export, err := userExportWorkbook([]User{{
+		ID: "synthetic-user", Identifier: "synthetic.001", FullName: "Guru Uji Sintetis",
+		Role: RoleTeacher, Status: StatusActive, PasswordHash: "synthetic-hash-do-not-export",
+		CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}})
+	if err != nil {
+		t.Fatalf("export synthetic account: %v", err)
+	}
+	assertNoWorkbookAutoFilters(t, export)
+	if bytes.Contains(export, []byte(secretPassword)) || bytes.Contains(export, []byte("synthetic-hash-do-not-export")) {
+		t.Fatal("export exposed a password or password hash")
+	}
+	output, err := excelize.OpenReader(bytes.NewReader(export))
+	if err != nil {
+		t.Fatalf("open synthetic export: %v", err)
+	}
+	defer output.Close()
+	if got := strings.Join(output.GetSheetList(), "|"); got != "Pengguna" {
+		t.Fatalf("user report export should contain only its data sheet, got %q", got)
+	}
+	assertUserTableLayout(t, output, "Pengguna", "F")
+	exportRows, err := output.GetRows("Pengguna")
+	if err != nil {
+		t.Fatalf("read synthetic export: %v", err)
+	}
+	if len(exportRows) < 4 || strings.Join(exportRows[2], "|") != strings.Join(userExportHeaders, "|") {
+		t.Fatalf("unexpected export header contract: %#v", exportRows)
+	}
+	if got := exportRows[3]; len(got) != len(userExportHeaders) || got[4] != "2026-12-08 01:30" || got[5] != "2026-12-08 08:15" {
+		t.Fatalf("export dates should be formatted in WIB: %#v", got)
+	}
+	if _, err := parseUserWorkbook(export); err == nil {
+		t.Fatal("six-column user report should remain distinct from the four-column import template")
+	}
+	styles := zipEntry(t, export, "xl/styles.xml")
+	if !bytes.Contains(styles, []byte("Calibri")) || !bytes.Contains(styles, []byte(`val="11"`)) {
+		t.Fatal("shared XLSX styles should use Calibri with 11 pt body text")
+	}
+}
+
+func assertUserTableLayout(t *testing.T, file *excelize.File, sheet, lastColumn string) {
+	t.Helper()
+	merges, err := file.GetMergeCells(sheet, true)
+	if err != nil {
+		t.Fatalf("read %s title merges: %v", sheet, err)
+	}
+	got := make(map[string]bool, len(merges))
+	for _, merge := range merges {
+		got[merge[0]] = true
+	}
+	for _, ref := range []string{"A1:" + lastColumn + "1", "A2:" + lastColumn + "2"} {
+		if !got[ref] {
+			t.Errorf("%s title/note should span the actual table width (%s), merges=%v", sheet, ref, got)
+		}
+	}
+	for _, cell := range []string{"A3", "A4"} {
+		styleID, err := file.GetCellStyle(sheet, cell)
+		if err != nil {
+			t.Fatalf("read %s!%s style: %v", sheet, cell, err)
+		}
+		style, err := file.GetStyle(styleID)
+		if err != nil || style.Alignment == nil || style.Alignment.Horizontal != "center" || style.Alignment.Vertical != "center" || !style.Alignment.WrapText {
+			t.Errorf("%s!%s should be centered in both directions and wrap text: style=%#v err=%v", sheet, cell, style, err)
+		}
+	}
+}
+
+func TestUserWorkbookTemplateRoleDropdownMatchesScope(t *testing.T) {
+	for _, test := range []struct {
+		scope UserWorkbookScope
+		roles []string
+	}{
+		{scope: UserWorkbookManaged, roles: []string{"Guru", "Siswa"}},
+		{scope: UserWorkbookAll, roles: []string{"Kepala Sekolah", "Guru Kurikulum", "Admin", "Guru", "Siswa"}},
+	} {
+		data, err := userWorkbookTemplate(test.scope)
+		if err != nil {
+			t.Fatalf("create %s template: %v", test.scope, err)
+		}
+		assertNoWorkbookAutoFilters(t, data)
+		file := openSyntheticWorkbook(t, data)
+		validations, err := file.GetDataValidations("Pengguna")
+		if err != nil {
+			t.Fatalf("read %s role validation: %v", test.scope, err)
+		}
+		if len(validations) != 1 || validations[0].Sqref != "C4:C203" || validations[0].Type != "list" {
+			t.Fatalf("unexpected %s role validation: %#v", test.scope, validations)
+		}
+		formula := strings.ToLower(validations[0].Formula1)
+		for _, role := range test.roles {
+			if !strings.Contains(formula, strings.ToLower(role)) {
+				t.Errorf("%s dropdown is missing role %q: %q", test.scope, role, validations[0].Formula1)
+			}
+		}
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestUserWorkbookReportsTypedDuplicateAndForbiddenRoleRows(t *testing.T) {
+	template, err := userWorkbookTemplate(UserWorkbookManaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := openSyntheticWorkbook(t, template)
+	for cell, value := range map[string]any{
+		"A4": "Guru Pertama Sintetis", "B4": "synthetic.duplicate", "C4": "teacher", "D4": "Synthetic-password-2026",
+		"A5": "Akun Istimewa Sintetis", "B5": 20261234, "C5": "admin", "D5": "Synthetic-password-2026",
+		"A6": "Guru Duplikat Sintetis", "B6": "SYNTHETIC.DUPLICATE", "C6": "teacher", "D6": "Synthetic-password-2026",
+	} {
+		if err := file.SetCellValue("Pengguna", cell, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buffer, err := file.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := parseUserWorkbook(buffer.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rowHasWorkbookFieldError(rows[1], "Username") {
+		t.Fatal("numeric username cell should be rejected so leading zeroes remain safe")
+	}
+	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	preview := validateUserImportRows(admin, UserWorkbookManaged, rows, map[string]struct{}{})
+	if preview.Valid || preview.ValidRows != 0 {
+		t.Fatalf("invalid workbook should not be importable: %#v", preview)
+	}
+	duplicateFound, forbiddenRoleFound := false, false
+	for _, rowErr := range preview.Errors {
+		if rowErr.Field == "Username" && strings.Contains(rowErr.Message, "duplikat") {
+			duplicateFound = true
+		}
+		if rowErr.Row == 5 && rowErr.Field == "Peran" {
+			forbiddenRoleFound = true
+		}
+	}
+	if !duplicateFound || !forbiddenRoleFound {
+		t.Fatalf("expected row-level duplicate and role errors, got %#v", preview.Errors)
+	}
+}
+
+func TestUserWorkbookScopeDoesNotExpandRoleAssignment(t *testing.T) {
+	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	superadmin := authz.Principal{UserID: "synthetic-superadmin", Role: string(RoleSuperadmin)}
+	if !workbookRoleAllowed(admin, UserWorkbookManaged, RoleTeacher) || !workbookRoleAllowed(admin, UserWorkbookManaged, RoleStudent) {
+		t.Fatal("admin managed scope should allow teacher and student accounts")
+	}
+	if workbookRoleAllowed(admin, UserWorkbookManaged, RoleAdmin) || workbookRoleAllowed(admin, UserWorkbookAll, RoleTeacher) {
+		t.Fatal("admin import scope expanded beyond teacher and student accounts")
+	}
+	if !workbookRoleAllowed(superadmin, UserWorkbookAll, RolePrincipal) || workbookRoleAllowed(superadmin, UserWorkbookAll, RoleSuperadmin) {
+		t.Fatal("superadmin workbook should follow existing create-role boundaries")
+	}
+}
+
+func openSyntheticWorkbook(t *testing.T, data []byte) *excelize.File {
+	t.Helper()
+	file, err := excelize.OpenReader(bytes.NewReader(data))
+	if err != nil {
+		t.Fatalf("open synthetic workbook: %v", err)
+	}
+	return file
+}
+
+func zipEntry(t *testing.T, data []byte, name string) []byte {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("open XLSX archive: %v", err)
+	}
+	for _, file := range archive.File {
+		if file.Name != name {
+			continue
+		}
+		reader, err := file.Open()
+		if err != nil {
+			t.Fatalf("read XLSX entry %s: %v", name, err)
+		}
+		contents, readErr := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("read XLSX entry %s: %v %v", name, readErr, closeErr)
+		}
+		return contents
+	}
+	t.Fatalf("XLSX entry %s was not found", name)
+	return nil
+}
+
+func assertNoWorkbookAutoFilters(t *testing.T, data []byte) {
+	t.Helper()
+	archive, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatalf("open synthetic XLSX archive: %v", err)
+	}
+	for _, entry := range archive.File {
+		if !strings.HasPrefix(entry.Name, "xl/") {
+			continue
+		}
+		reader, err := entry.Open()
+		if err != nil {
+			t.Fatalf("read XLSX entry %s: %v", entry.Name, err)
+		}
+		contents, readErr := io.ReadAll(reader)
+		closeErr := reader.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("read XLSX entry %s: %v %v", entry.Name, readErr, closeErr)
+		}
+		if strings.Contains(string(contents), "<autoFilter") || strings.Contains(entry.Name, "xl/tables/") {
+			t.Fatalf("unexpected filter/table metadata in %s", entry.Name)
+		}
+	}
+}

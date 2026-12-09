@@ -14,6 +14,7 @@ import (
 )
 
 var ErrNotFound = errors.New("user not found")
+var ErrAcademicRecords = errors.New("user has academic records")
 
 type Repository struct{ db *gorm.DB }
 
@@ -29,6 +30,24 @@ func (r *Repository) CreateAudited(ctx context.Context, user *User, event audit.
 			return err
 		}
 		return audit.NewService(tx).Record(ctx, event)
+	})
+}
+
+func (r *Repository) CreateImported(ctx context.Context, actorID string, records []userImportRecord) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		auditService := audit.NewService(tx)
+		for _, record := range records {
+			if err := tx.Create(&record.user).Error; err != nil {
+				return &userImportCreateError{row: record.row, cause: err}
+			}
+			if err := auditService.Record(ctx, audit.Record{
+				ActorID: actorID, Action: "user.created", EntityType: "user", EntityID: record.user.ID,
+				Metadata: map[string]any{"role": record.user.Role, "source": "xlsx_import"},
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 
@@ -50,10 +69,13 @@ func (r *Repository) FindByIdentifier(ctx context.Context, identifier string) (U
 	return user, err
 }
 
-func (r *Repository) List(ctx context.Context, page pagination.Request, search, role string, actorRole Role) ([]User, int64, error) {
+func (r *Repository) List(ctx context.Context, page pagination.Request, search, role string, actorRole Role, scope, classGroupID string) ([]User, int64, error) {
 	query := r.db.WithContext(ctx).Model(&User{})
 	switch actorRole {
 	case RoleSuperadmin:
+		if scope == string(UserWorkbookManaged) {
+			query = query.Where("role IN ?", []Role{RoleTeacher, RoleStudent})
+		}
 	case RolePrincipal:
 		query = query.Where("role IN ?", []Role{RoleCurriculum, RoleAdmin, RoleTeacher, RoleStudent})
 	default:
@@ -68,6 +90,14 @@ func (r *Repository) List(ctx context.Context, page pagination.Request, search, 
 	} else if role != "" {
 		query = query.Where("role = ?", role)
 	}
+	if classGroupID != "" {
+		classStudents := r.db.WithContext(ctx).
+			Table("course_students cs").
+			Select("cs.student_id").
+			Joins("JOIN courses c ON c.id = cs.course_id").
+			Where("c.class_group_id = ?", classGroupID)
+		query = query.Where("id IN (?)", classStudents)
+	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
@@ -75,6 +105,73 @@ func (r *Repository) List(ctx context.Context, page pagination.Request, search, 
 	var result []User
 	err := query.Order("full_name ASC").Offset(page.Offset()).Limit(page.PerPage).Find(&result).Error
 	return result, total, err
+}
+
+func (r *Repository) StudentClassGroups(ctx context.Context, studentIDs []string) (map[string][]StudentClassGroup, error) {
+	result := make(map[string][]StudentClassGroup, len(studentIDs))
+	if len(studentIDs) == 0 {
+		return result, nil
+	}
+	type studentClassGroupRow struct {
+		StudentID        string
+		ID               string
+		Name             string
+		GradeLevel       int
+		AcademicYearName string
+	}
+	var rows []studentClassGroupRow
+	err := r.db.WithContext(ctx).
+		Table("course_students cs").
+		Select("DISTINCT cs.student_id, cg.id, cg.name, cg.grade_level, ay.name AS academic_year_name").
+		Joins("JOIN courses c ON c.id = cs.course_id").
+		Joins("JOIN class_groups cg ON cg.id = c.class_group_id").
+		Joins("JOIN academic_years ay ON ay.id = cg.academic_year_id").
+		Where("cs.student_id IN ?", studentIDs).
+		Order("ay.name DESC, cg.name ASC").
+		Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.StudentID] = append(result[row.StudentID], StudentClassGroup{
+			ID: row.ID, Name: row.Name, GradeLevel: row.GradeLevel,
+			AcademicYearName: row.AcademicYearName,
+		})
+	}
+	return result, nil
+}
+
+func (r *Repository) ListForWorkbook(ctx context.Context, scope UserWorkbookScope, search, role string, limit int) ([]User, error) {
+	query := r.db.WithContext(ctx).Model(&User{}).Select("id", "identifier", "full_name", "role", "status", "created_at", "updated_at")
+	if scope == UserWorkbookManaged {
+		query = query.Where("role IN ?", []Role{RoleTeacher, RoleStudent})
+	}
+	if search = strings.TrimSpace(search); search != "" {
+		like := "%" + search + "%"
+		query = query.Where("identifier LIKE ? OR full_name LIKE ?", like, like)
+	}
+	if role != "" {
+		query = query.Where("role = ?", role)
+	}
+	var result []User
+	err := query.Order("full_name ASC").Limit(limit).Find(&result).Error
+	return result, err
+}
+
+func (r *Repository) ExistingIdentifiers(ctx context.Context, identifiers []string) (map[string]struct{}, error) {
+	existing := make(map[string]struct{}, len(identifiers))
+	if len(identifiers) == 0 {
+		return existing, nil
+	}
+	var rows []User
+	err := r.db.WithContext(ctx).Model(&User{}).Select("identifier").Where("LOWER(identifier) IN ?", identifiers).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, user := range rows {
+		existing[normalizeIdentifier(user.Identifier)] = struct{}{}
+	}
+	return existing, nil
 }
 
 // Mutate serializes privileged-account changes and revokes sessions atomically.
@@ -107,17 +204,67 @@ func (r *Repository) Mutate(ctx context.Context, id string, revoke bool, apply f
 	})
 }
 
+// DeleteUnlinked removes only accounts that have no academic or workflow history.
+// The user row is locked before checking references so foreign-key inserts cannot
+// race past the check. Audit events are committed with the delete and retain the
+// target ID; the audit actor is the administrator, never the deleted account.
+func (r *Repository) DeleteUnlinked(ctx context.Context, id string, authorize func(User) error, event audit.Record) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var user User
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&user, "id = ?", id).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
+			}
+			return err
+		}
+
+		if authorize != nil {
+			if err := authorize(user); err != nil {
+				return err
+			}
+		}
+
+		local := NewRepository(tx)
+		linked, err := local.HasAcademicRecords(ctx, user)
+		if err != nil {
+			return err
+		}
+		if linked {
+			return ErrAcademicRecords
+		}
+		if err := audit.NewService(tx).Record(ctx, event); err != nil {
+			return err
+		}
+		return tx.Delete(&user).Error
+	})
+}
+
 func (r *Repository) HasAcademicRecords(ctx context.Context, user User) (bool, error) {
 	var count int64
-	if user.Role == RoleTeacher || user.Role == RoleCurriculum {
-		err := r.db.WithContext(ctx).Raw(`SELECT (SELECT COUNT(*) FROM course_teachers WHERE teacher_id = ?) + (SELECT COUNT(*) FROM questions WHERE author_id = ?) + (SELECT COUNT(*) FROM exams WHERE author_id = ?) + (SELECT COUNT(*) FROM course_materials WHERE author_id = ?) + (SELECT COUNT(*) FROM assignments WHERE author_id = ?) + (SELECT COUNT(*) FROM assignment_submissions WHERE graded_by = ?) AS total`, user.ID, user.ID, user.ID, user.ID, user.ID, user.ID).Scan(&count).Error
-		return count > 0, err
+	args := make([]any, 18)
+	for index := range args {
+		args[index] = user.ID
 	}
-	if user.Role == RoleStudent {
-		err := r.db.WithContext(ctx).Raw(`SELECT (SELECT COUNT(*) FROM course_students WHERE student_id = ?) + (SELECT COUNT(*) FROM exam_participants WHERE student_id = ?) + (SELECT COUNT(*) FROM attempts WHERE student_id = ?) + (SELECT COUNT(*) FROM assignment_submissions WHERE student_id = ?) + (SELECT COUNT(*) FROM material_progress WHERE student_id = ?) AS total`, user.ID, user.ID, user.ID, user.ID, user.ID).Scan(&count).Error
-		return count > 0, err
-	}
-	return false, nil
+	err := r.db.WithContext(ctx).Raw(`SELECT
+		(SELECT COUNT(*) FROM course_teachers WHERE teacher_id = ?) +
+		(SELECT COUNT(*) FROM course_students WHERE student_id = ?) +
+		(SELECT COUNT(*) FROM questions WHERE author_id = ?) +
+		(SELECT COUNT(*) FROM exams WHERE author_id = ?) +
+		(SELECT COUNT(*) FROM exam_participants WHERE student_id = ?) +
+		(SELECT COUNT(*) FROM attempts WHERE student_id = ?) +
+		(SELECT COUNT(*) FROM attempt_events WHERE actor_id = ?) +
+		(SELECT COUNT(*) FROM results WHERE student_id = ?) +
+		(SELECT COUNT(*) FROM course_materials WHERE author_id = ?) +
+		(SELECT COUNT(*) FROM material_progress WHERE student_id = ?) +
+		(SELECT COUNT(*) FROM assignments WHERE author_id = ?) +
+		(SELECT COUNT(*) FROM assignment_submissions WHERE student_id = ?) +
+		(SELECT COUNT(*) FROM assignment_submissions WHERE graded_by = ?) +
+		(SELECT COUNT(*) FROM practice_quizzes WHERE author_id = ?) +
+		(SELECT COUNT(*) FROM practice_quiz_attempts WHERE student_id = ?) +
+		(SELECT COUNT(*) FROM course_announcements WHERE author_id = ?) +
+		(SELECT COUNT(*) FROM governance_requests WHERE requester_id = ?) +
+		(SELECT COUNT(*) FROM governance_requests WHERE reviewer_id = ?) AS total`, args...).Scan(&count).Error
+	return count > 0, err
 }
 
 func (r *Repository) Sessions(ctx context.Context, id string) ([]SessionResponse, error) {
