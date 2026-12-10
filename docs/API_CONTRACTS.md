@@ -20,7 +20,7 @@ artifact is not currently checked in.
 | Public school profile | `/school-profile` | `internal/modules/governance/handler.go` |
 | Authentication | `/auth/login`, `/auth/refresh`, `/auth/me`, `/auth/logout`, `/auth/change-password` | `internal/modules/auth/handler.go` |
 | User access | `/users` | `internal/modules/users/handler.go` |
-| Academic structure | `/academic-years`, `/class-groups`, `/subjects`, `/courses` | `internal/modules/academics/handler.go` |
+| Academic structure | `/academic-years`, `/class-groups`, `/subjects`, `/courses`, `/teacher/homeroom` | `internal/modules/academics/handler.go` |
 | Questions and exams | `/questions`, `/exams` | `internal/modules/questions/handler.go`, `internal/modules/exams/handler.go` |
 | Student attempts | `/student/exams`, `/student/attempts` | `internal/modules/attempts/handler.go` |
 | Results and grading | `/results`, `/student/results` | `internal/modules/results/handler.go`; grading rules are in `internal/modules/grading/` |
@@ -84,27 +84,37 @@ limits, and access rules; see the [operations guide](OPERATIONS.md).
 
 `POST /users` accepts `identifier`, `full_name`, `role`, and a temporary
 password. The server authorizes the requested role for the actor: admin can
-create teacher/student accounts; principal can create curriculum/admin/
-teacher/student accounts; superadmin can create principal/curriculum/admin/
-teacher/student accounts. The creation endpoint never creates a superadmin
-account. Temporary passwords are 8-72 bytes and new accounts must change them
-at first sign-in. The web UI uses `/admin/users` for the admin teacher/student
-form and `/superadmin/users` for the separate superadmin role selector.
+create teacher/student/admin/curriculum accounts; principal can create
+curriculum/admin/teacher/student accounts; superadmin can create
+principal/curriculum/admin/teacher/student accounts. The creation endpoint
+never creates a superadmin account. Temporary passwords are 8-72 bytes and new
+accounts must change them at first sign-in. The `/admin/users` form follows the
+admin's four-role management scope; `/superadmin/users` has its separate role
+selector.
 
 `PATCH /users/:userID` retains the existing `identifier`, `full_name`, and
-`status` fields and also accepts `role` (`teacher` or `student`) and an optional
-`new_password`. The directory editor can only change the role or password of a
-teacher/student account; privileged role changes remain on the separately
-reauthenticated role-change endpoint. Identifiers are trimmed and normalized
-to lowercase, then checked against the unique index. Validation and duplicate
-identifier responses include field errors keyed by the JSON field name.
+`status` fields and also accepts `role` and an optional `new_password`. The
+admin directory may manage teacher, student, admin, and curriculum accounts;
+superadmin directory scope remains teacher and student. Privileged role changes
+remain on the separately reauthenticated role-change endpoint. Identifiers are
+trimmed and normalized to lowercase, then checked against the unique index.
+Validation and duplicate identifier responses include field errors keyed by the
+JSON field name.
+
+Admin and superadmin may also send `class_group_id` when the target account is
+a student. Provide an existing class-group ID to place or move the student, or
+an empty string to clear the current placement. The response exposes this value
+as `assigned_class_group_id` to those actors. This is the student's single
+current administrative placement; the update does not change course members,
+course access, or learning history and does not create placement history.
 
 `GET /users?role=student&include_class_groups=true` returns a `class_groups`
 array derived from the student's existing course enrollments and each course's
 class group. A student may have more than one recorded class or none.
-`class_group_id` filters this list to students enrolled in at least one course
-for that class and is only valid with `role=student`; the endpoint's existing
-actor-role restrictions still apply.
+The legacy query parameter `class_group_id` filters this list to students
+enrolled in at least one course for that class; it does not filter the direct
+administrative placement. It is only valid with `role=student`, and the
+endpoint's existing actor-role restrictions still apply.
 
 An omitted or empty `new_password` leaves the stored password unchanged. A
 provided password must be 8–72 bytes, is stored as a bcrypt hash, and requires
@@ -119,6 +129,89 @@ linked history is never deleted as a side effect. A linked account receives a
 `USER_HAS_LINKED_RECORDS` conflict with guidance to deactivate the account.
 Deleting an eligible account removes its active sessions through the existing
 foreign-key rule and records a `user.deleted` audit event.
+
+## Class-group overview and homeroom teacher
+
+The class overview and assignment routes use the academic manager guard already
+applied to class-group mutations: superadmin, principal, curriculum, and admin.
+The self-view route is teacher-only. A homeroom teacher is an assignment to a
+year-specific class group, not a login role.
+
+| Method / path | Contract |
+|---|---|
+| `GET /class-groups/:classGroupID/overview` | Returns the class group, its homeroom teacher (or `null`), students placed through `users.class_group_id`, and each course with its own teacher and student rosters. |
+| `PUT /class-groups/:classGroupID/homeroom` | Body: `{ "teacher_id": "<uuid>" }`. Sets or replaces the homeroom teacher. The target must be an active `teacher` account. Repeating the same assignment is safe. |
+| `DELETE /class-groups/:classGroupID/homeroom` | Removes the assignment. Repeating the request when no teacher is assigned is safe. |
+| `GET /teacher/homeroom` | Teacher-only self view. The actor comes from the authenticated session; callers cannot provide a teacher or class-group ID. Returns only assigned class groups and their administratively placed students, or an empty `classes` array when no assignment exists. |
+
+The overview `data` has this shape (inside the normal JSON envelope):
+
+```json
+{
+  "class_group": {
+    "id": "<uuid>",
+    "academic_year_id": "<uuid>",
+    "name": "XI IPA 1",
+    "grade_level": 11,
+    "academic_year_name": "2026/2027"
+  },
+  "homeroom_teacher": {
+    "id": "<uuid>",
+    "identifier": "T-001",
+    "full_name": "Nama Guru",
+    "role": "teacher",
+    "status": "active"
+  },
+  "students": [
+    { "id": "<uuid>", "identifier": "S-001", "full_name": "Nama Siswa", "status": "active" }
+  ],
+  "courses": [
+    {
+      "course": {
+        "id": "<uuid>",
+        "name": "Biologi",
+        "status": "active",
+        "academic_year": { "id": "<uuid>", "name": "2026/2027", "starts_on": "2026-07-01T00:00:00Z", "ends_on": "2027-06-30T00:00:00Z", "status": "active" },
+        "class_group": { "id": "<uuid>", "academic_year_id": "<uuid>", "name": "XI IPA 1", "grade_level": 11, "academic_year_name": "2026/2027" },
+        "subject": { "id": "<uuid>", "code": "BIO", "name": "Biologi" }
+      },
+      "teachers": [ { "id": "<uuid>", "identifier": "T-002", "full_name": "Nama Guru", "role": "teacher", "status": "active" } ],
+      "students": [ { "id": "<uuid>", "identifier": "S-002", "full_name": "Nama Siswa", "status": "active" } ]
+    }
+  ]
+}
+```
+
+The top-level `students` list is based on direct administrative placement in
+`users.class_group_id`. Each course's `teachers` and `students` lists come from
+that course's membership records and remain independent of administrative
+placement. A Walas assignment does not grant course, content, examination, or
+grade access and does not add or remove course members. Changing a student's
+administrative class likewise does not change course membership. Disabling or
+changing the role of an assigned teacher does not create history or another
+assignment state; the teacher self view requires an active teacher account, and
+an academic manager can replace or remove the assignment. A class group with a
+Walas assignment must be explicitly unassigned before the class group or its
+assigned teacher account can be deleted.
+
+## Course membership changes
+
+The existing `PUT /courses/:courseID/teachers` and
+`PUT /courses/:courseID/students` endpoints replace the full membership list.
+The web member-management flow uses the additive `PATCH` contracts below so a
+batch addition cannot silently drop existing members:
+
+| Method / path | Contract |
+|---|---|
+| `PATCH /courses/:courseID/teachers` | Body: `{ "expected_user_ids": [...], "add_user_ids": [...], "remove_user_ids": [...] }`. Superadmin, principal, curriculum, or admin may update. The expected list must match the current roster; additions must be active teacher or curriculum accounts, and at least one teacher must remain. |
+| `PATCH /courses/:courseID/students` | Same delta shape. Superadmin, principal, or admin may update. Additions must be active students. Explicit removals are rejected while the student has submission, material progress, quiz/exam attempt history, or participation in an active exam. |
+
+Both delta operations run in a transaction, reject duplicate/overlapping IDs,
+and return `COURSE_ROSTER_CHANGED` if the roster changed since it was loaded.
+Clients should reload the roster after a conflict. These operations only
+change the selected course membership; they do not change a student's
+administrative class placement. Moving a student between class groups does not
+invoke either membership endpoint.
 
 ## User XLSX workbooks
 
@@ -142,10 +235,20 @@ identifiers, and roles outside the existing create policy are reported before
 any account is saved. Preview and error responses never include the temporary
 password. Created accounts use the established forced-password-change flow.
 
+For `scope=managed`, an admin's export can include teacher, student, admin, and
+curriculum accounts; a superadmin's managed export includes teacher and student
+accounts. The optional `role` filter follows that same boundary. `scope=all` is
+available only to superadmin and exports all roles. The workbook's `Kelas`
+column comes from the student's direct `users.class_group_id` placement and
+includes the related academic year when present; it does not derive a class
+from course enrollment. The cell is blank for non-students and students without
+a direct class placement.
+
 Export is capped at 10,000 rows. It includes account name, identifier, role,
-status, and created/updated timestamps formatted in WIB. Passwords and password
-hashes are never selected or written. Workbook downloads use private
-no-store response headers.
+class, status, and created/updated timestamps formatted in WIB. Passwords and
+password hashes are never selected or written. Workbook downloads use private
+no-store response headers. There is no count-only export endpoint; use the
+paginated `GET /users` response's `meta.total` when a count is needed.
 
 ## Authentication transport
 
