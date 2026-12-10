@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/pkg/pagination"
 
 	"gorm.io/gorm"
@@ -216,6 +217,15 @@ func (r *Repository) Publish(ctx context.Context, id string, now time.Time) erro
 }
 
 func (r *Repository) Complete(ctx context.Context, materialID, studentID string, now time.Time) error {
-	progress := Progress{MaterialID: materialID, StudentID: studentID, CompletedAt: now}
-	return r.db.WithContext(ctx).Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "material_id"}, {Name: "student_id"}}, DoUpdates: clause.AssignmentColumns([]string{"completed_at"})}).Create(&progress).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var material Material
+		if err := tx.First(&material, "id = ? AND status = ?", materialID, StatusPublished).Error; err != nil {
+			return err
+		}
+		if err := academics.LockCourseStudent(tx, material.CourseID, studentID); err != nil {
+			return err
+		}
+		progress := Progress{MaterialID: materialID, StudentID: studentID, CompletedAt: now}
+		return tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "material_id"}, {Name: "student_id"}}, DoUpdates: clause.AssignmentColumns([]string{"completed_at"})}).Create(&progress).Error
+	})
 }

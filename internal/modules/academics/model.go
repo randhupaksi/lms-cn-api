@@ -13,13 +13,14 @@ type AcademicYear struct {
 }
 
 type ClassGroup struct {
-	ID             string `gorm:"type:char(36);primaryKey"`
-	AcademicYearID string `gorm:"type:char(36);not null"`
-	Name           string `gorm:"size:80;not null"`
-	GradeLevel     int
-	AcademicYear   AcademicYear
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID                string `gorm:"type:char(36);primaryKey"`
+	AcademicYearID    string `gorm:"type:char(36);not null"`
+	Name              string `gorm:"size:80;not null"`
+	GradeLevel        int
+	HomeroomTeacherID *string `gorm:"type:char(36);index"`
+	AcademicYear      AcademicYear
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 type Subject struct {

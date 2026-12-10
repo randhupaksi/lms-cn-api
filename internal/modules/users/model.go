@@ -28,6 +28,7 @@ type User struct {
 	Status             Status `gorm:"size:20;not null"`
 	PasswordHash       string `gorm:"size:255;not null"`
 	MustChangePassword bool
+	ClassGroupID       *string `gorm:"type:char(36);index"`
 	CreatedAt          time.Time
 	UpdatedAt          time.Time
 }
