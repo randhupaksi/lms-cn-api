@@ -143,7 +143,7 @@ func (r *Repository) ReplaceQuestions(ctx context.Context, exam Exam, selections
 		}
 		for index, selection := range selections {
 			question := byID[selection.QuestionID]
-			snapshot := ExamQuestion{ID: uuid.NewString(), ExamID: exam.ID, SourceQuestionID: question.ID, SourceVersion: question.Version, Type: question.Type, Stem: question.Stem, Position: uint(index + 1), Points: selection.Points}
+			snapshot := ExamQuestion{ID: uuid.NewString(), ExamID: exam.ID, SourceQuestionID: question.ID, SourceVersion: question.Version, Type: question.Type, Stem: question.Stem, Explanation: question.Explanation, Position: uint(index + 1), Points: selection.Points}
 			if err := tx.Create(&snapshot).Error; err != nil {
 				return err
 			}

@@ -36,6 +36,7 @@ type ExamQuestion struct {
 	SourceVersion    uint
 	Type             string `gorm:"size:32;not null"`
 	Stem             string `gorm:"type:text;not null"`
+	Explanation      string `gorm:"type:text"`
 	Position         uint
 	Points           float64
 	Options          []ExamQuestionOption `gorm:"foreignKey:ExamQuestionID"`

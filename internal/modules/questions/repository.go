@@ -8,9 +8,14 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"github.com/google/uuid"
 )
 
-var ErrNotFound = errors.New("question not found")
+var (
+	ErrNotFound = errors.New("question not found")
+	ErrImportDuplicate = errors.New("question import contains a duplicate")
+	ErrImportIdempotencyConflict = errors.New("question import idempotency key conflict")
+)
 
 type Repository struct{ db *gorm.DB }
 
@@ -101,4 +106,111 @@ func (r *Repository) Archive(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (r *Repository) ExistingQuestionFingerprints(ctx context.Context, courseID string) (map[string]struct{}, error) {
+	var values []Question
+	if err := r.db.WithContext(ctx).Preload("Options", func(db *gorm.DB) *gorm.DB { return db.Order("position ASC") }).Where("course_id = ? AND status = ?", courseID, "active").Find(&values).Error; err != nil {
+		return nil, err
+	}
+	result := make(map[string]struct{}, len(values))
+	for _, value := range values {
+		options := make([]string, len(value.Options))
+		for index, option := range value.Options {
+			options[index] = option.Content
+		}
+		if fingerprint := questionFingerprint(value.Stem, options); fingerprint != "" {
+			result[fingerprint] = struct{}{}
+		}
+	}
+	return result, nil
+}
+
+func (r *Repository) ImportQuestionBatch(ctx context.Context, courseID, actorID, idempotencyKey, digest string, values []Question) (int, bool, error) {
+	if existing, err := r.findImportBatch(ctx, courseID, actorID, idempotencyKey); err == nil {
+		return replayImport(existing, digest)
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return 0, false, err
+	}
+
+	count := 0
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var lockedCourse struct{ ID string }
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Table("courses").Select("id").Where("id = ?", courseID).Take(&lockedCourse).Error; err != nil {
+			return err
+		}
+		batch := ImportBatch{ID: uuid.NewString(), CourseID: courseID, ActorID: actorID, IdempotencyKey: idempotencyKey, ContentSHA256: digest, QuestionCount: len(values)}
+		if err := tx.Create(&batch).Error; err != nil {
+			return err
+		}
+		var existing []Question
+		if err := tx.Preload("Options", func(db *gorm.DB) *gorm.DB { return db.Order("position ASC") }).Where("course_id = ? AND status = ?", courseID, "active").Find(&existing).Error; err != nil {
+			return err
+		}
+		fingerprints := make(map[string]struct{}, len(existing))
+		for _, question := range existing {
+			options := make([]string, len(question.Options))
+			for index, option := range question.Options {
+				options[index] = option.Content
+			}
+			fingerprints[questionFingerprint(question.Stem, options)] = struct{}{}
+		}
+		for index := range values {
+			question := &values[index]
+			fingerprint := questionFingerprint(question.Stem, optionContents(question.Options))
+			if _, duplicate := fingerprints[fingerprint]; duplicate {
+				return ErrImportDuplicate
+			}
+			fingerprints[fingerprint] = struct{}{}
+			question.ID = uuid.NewString()
+			question.CourseID = courseID
+			question.AuthorID = actorID
+			for optionIndex := range question.Options {
+				question.Options[optionIndex].ID = uuid.NewString()
+				question.Options[optionIndex].QuestionID = question.ID
+				question.Options[optionIndex].Position = uint(optionIndex + 1)
+			}
+			if err := tx.Omit("Options").Create(question).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&question.Options).Error; err != nil {
+				return err
+			}
+			count++
+		}
+		return nil
+	})
+	if err == nil {
+		return count, false, nil
+	}
+	if errors.Is(err, ErrImportDuplicate) {
+		return 0, false, ErrImportDuplicate
+	}
+	// A unique batch key serializes concurrent retries; read the committed receipt after rollback.
+	existing, lookupErr := r.findImportBatch(ctx, courseID, actorID, idempotencyKey)
+	if lookupErr == nil {
+		return replayImport(existing, digest)
+	}
+	return 0, false, err
+}
+
+func (r *Repository) findImportBatch(ctx context.Context, courseID, actorID, key string) (ImportBatch, error) {
+	var batch ImportBatch
+	err := r.db.WithContext(ctx).Where("course_id = ? AND actor_id = ? AND idempotency_key = ?", courseID, actorID, key).Take(&batch).Error
+	return batch, err
+}
+
+func replayImport(batch ImportBatch, digest string) (int, bool, error) {
+	if batch.ContentSHA256 != digest {
+		return 0, false, ErrImportIdempotencyConflict
+	}
+	return batch.QuestionCount, true, nil
+}
+
+func optionContents(values []Option) []string {
+	result := make([]string, len(values))
+	for index, option := range values {
+		result[index] = option.Content
+	}
+	return result
 }

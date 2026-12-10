@@ -26,6 +26,93 @@ func NewService(repository *Repository, academicsService academics.CourseManager
 	return &Service{repository: repository, academics: academicsService, audit: auditRecorder}
 }
 
+func (s *Service) WorkbookTemplate(actor authz.Principal) ([]byte, error) {
+	if !actor.IsTeachingStaff() {
+		return nil, apperror.New(http.StatusForbidden, "QUESTION_WORKBOOK_DENIED", "Template impor soal hanya tersedia untuk guru dan kurikulum")
+	}
+	data, err := questionTemplateWorkbook()
+	if err != nil {
+		return nil, apperror.Wrap(http.StatusInternalServerError, "QUESTION_WORKBOOK_TEMPLATE_FAILED", "Template soal belum dapat dibuat", err)
+	}
+	return data, nil
+}
+
+func (s *Service) PreviewWorkbook(ctx context.Context, actor authz.Principal, courseID string, data []byte) (WorkbookPreview, error) {
+	if err := s.requireWorkbookManager(ctx, actor, courseID); err != nil {
+		return WorkbookPreview{}, err
+	}
+	preview, _, err := parseQuestionWorkbook(data)
+	if err != nil {
+		return WorkbookPreview{}, apperror.New(http.StatusUnprocessableEntity, "QUESTION_WORKBOOK_INVALID", err.Error())
+	}
+	existing, err := s.repository.ExistingQuestionFingerprints(ctx, courseID)
+	if err != nil {
+		return WorkbookPreview{}, apperror.Wrap(http.StatusInternalServerError, "QUESTION_WORKBOOK_PREVIEW_FAILED", "Bank soal belum dapat diperiksa", err)
+	}
+	for index := range preview.Rows {
+		row := &preview.Rows[index]
+		if !row.Valid {
+			continue
+		}
+		fingerprint := questionFingerprint(row.Stem, row.Options)
+		if _, duplicate := existing[fingerprint]; duplicate {
+			row.Valid = false
+			row.Issues = append(row.Issues, WorkbookIssue{Field: "Pertanyaan", Message: "Soal dengan pertanyaan dan opsi yang sama sudah ada di Bank Soal course ini."})
+		}
+	}
+	updatePreviewCounts(&preview)
+	return preview, nil
+}
+
+func (s *Service) ImportWorkbook(ctx context.Context, actor authz.Principal, courseID, idempotencyKey string, data []byte) (WorkbookImportSummary, error) {
+	if err := s.requireWorkbookManager(ctx, actor, courseID); err != nil {
+		return WorkbookImportSummary{}, err
+	}
+	if _, err := uuid.Parse(strings.TrimSpace(idempotencyKey)); err != nil {
+		return WorkbookImportSummary{}, apperror.New(http.StatusBadRequest, "QUESTION_WORKBOOK_IDEMPOTENCY_REQUIRED", "Kunci impor yang valid wajib dikirim")
+	}
+	preview, questions, err := parseQuestionWorkbook(data)
+	if err != nil {
+		return WorkbookImportSummary{}, apperror.New(http.StatusUnprocessableEntity, "QUESTION_WORKBOOK_INVALID", err.Error())
+	}
+	if !preview.Importable {
+		return WorkbookImportSummary{}, apperror.New(http.StatusUnprocessableEntity, "QUESTION_WORKBOOK_ROWS_INVALID", "Semua baris harus valid sebelum impor dapat disimpan")
+	}
+	for index := range questions {
+		questions[index].CourseID = courseID
+		questions[index].AuthorID = actor.UserID
+	}
+	count, replayed, err := s.repository.ImportQuestionBatch(ctx, courseID, actor.UserID, idempotencyKey, workbookDigest(data), questions)
+	if errors.Is(err, ErrImportDuplicate) {
+		return WorkbookImportSummary{}, apperror.New(http.StatusConflict, "QUESTION_WORKBOOK_DUPLICATE", "Ada soal yang sudah terdapat di Bank Soal course ini")
+	}
+	if errors.Is(err, ErrImportIdempotencyConflict) {
+		return WorkbookImportSummary{}, apperror.New(http.StatusConflict, "QUESTION_WORKBOOK_IDEMPOTENCY_CONFLICT", "Kunci impor sudah digunakan untuk workbook yang berbeda")
+	}
+	if err != nil {
+		return WorkbookImportSummary{}, apperror.Wrap(http.StatusInternalServerError, "QUESTION_WORKBOOK_IMPORT_FAILED", "Soal belum dapat disimpan", err)
+	}
+	if !replayed {
+		audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "question.workbook_imported", EntityType: "course", EntityID: courseID, Metadata: map[string]any{"questions": count}})
+	}
+	return WorkbookImportSummary{Questions: count, Replayed: replayed}, nil
+}
+
+func (s *Service) requireWorkbookManager(ctx context.Context, actor authz.Principal, courseID string) error {
+	if !actor.IsTeachingStaff() {
+		return apperror.New(http.StatusForbidden, "QUESTION_WORKBOOK_DENIED", "Impor soal hanya dapat dikelola guru dan kurikulum")
+	}
+	if strings.TrimSpace(courseID) == "" {
+		return apperror.New(http.StatusBadRequest, "COURSE_ID_REQUIRED", "Pilih course untuk mengimpor soal")
+	}
+	return s.academics.RequireCourseManager(ctx, actor, courseID)
+}
+
+type WorkbookImportSummary struct {
+	Questions int  `json:"questions"`
+	Replayed  bool `json:"replayed"`
+}
+
 func (s *Service) Create(ctx context.Context, actor authz.Principal, request WriteRequest) (Response, error) {
 	if !actor.IsTeachingStaff() {
 		return Response{}, apperror.New(http.StatusForbidden, "QUESTION_WRITE_DENIED", "Hanya guru yang ditugaskan dapat membuat soal")
@@ -39,6 +126,7 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Wri
 	question := Question{
 		ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID,
 		Type: request.Type, Stem: strings.TrimSpace(request.Stem), DefaultPoints: request.DefaultPoints,
+		Explanation: strings.TrimSpace(request.Explanation),
 		Category: strings.TrimSpace(request.Category), Tags: normalizeTags(request.Tags),
 		Status: "active", Version: 1,
 	}
@@ -98,6 +186,7 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 	updated, err := s.repository.Update(ctx, id, func(question *Question) {
 		question.Type = request.Type
 		question.Stem = strings.TrimSpace(request.Stem)
+		question.Explanation = strings.TrimSpace(request.Explanation)
 		question.DefaultPoints = request.DefaultPoints
 		question.Category = strings.TrimSpace(request.Category)
 		question.Tags = normalizeTags(request.Tags)

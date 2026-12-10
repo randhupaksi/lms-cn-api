@@ -11,6 +11,7 @@ type WriteRequest struct {
 	CourseID      string          `json:"course_id" binding:"required"`
 	Type          string          `json:"type" binding:"required,oneof=single_choice"`
 	Stem          string          `json:"stem" binding:"required,max=10000"`
+	Explanation   string          `json:"explanation" binding:"max=5000"`
 	DefaultPoints float64         `json:"default_points" binding:"required,gt=0,lte=1000"`
 	Category      string          `json:"category" binding:"max=80"`
 	Tags          []string        `json:"tags" binding:"max=10,dive,max=40"`
@@ -37,6 +38,7 @@ type Response struct {
 	AuthorID      string           `json:"author_id"`
 	Type          string           `json:"type"`
 	Stem          string           `json:"stem"`
+	Explanation   string           `json:"explanation"`
 	DefaultPoints float64          `json:"default_points"`
 	Category      string           `json:"category"`
 	Tags          []string         `json:"tags"`
@@ -54,7 +56,7 @@ func toResponse(question Question) Response {
 	}
 	return Response{
 		ID: question.ID, CourseID: question.CourseID, AuthorID: question.AuthorID,
-		Type: question.Type, Stem: question.Stem, DefaultPoints: question.DefaultPoints,
+		Type: question.Type, Stem: question.Stem, Explanation: question.Explanation, DefaultPoints: question.DefaultPoints,
 		Category: question.Category, Tags: question.Tags,
 		Status: question.Status, Version: question.Version, Options: options,
 		CreatedAt: question.CreatedAt, UpdatedAt: question.UpdatedAt,
