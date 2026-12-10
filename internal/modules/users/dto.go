@@ -7,6 +7,7 @@ type CreateRequest struct {
 	FullName          string `json:"full_name" binding:"required,min=2,max=160"`
 	Role              Role   `json:"role" binding:"required,oneof=principal curriculum admin teacher student"`
 	TemporaryPassword string `json:"temporary_password" binding:"required,min=8,max=72"`
+	ClassGroupID      string `json:"class_group_id"`
 }
 
 type UpdateRequest struct {
@@ -15,6 +16,7 @@ type UpdateRequest struct {
 	Role        Role   `json:"role" binding:"omitempty"`
 	NewPassword string `json:"new_password" binding:"omitempty"`
 	Status      Status `json:"status" binding:"omitempty"`
+	ClassGroupID *string `json:"class_group_id"`
 }
 
 type ResetCredentialRequest struct {
@@ -49,6 +51,7 @@ type Response struct {
 	Status             Status              `json:"status"`
 	MustChangePassword bool                `json:"must_change_password"`
 	ClassGroups        []StudentClassGroup `json:"class_groups,omitempty"`
+	AssignedClassGroupID *string `json:"assigned_class_group_id,omitempty"`
 	CreatedAt          time.Time           `json:"created_at"`
 	UpdatedAt          time.Time           `json:"updated_at"`
 }

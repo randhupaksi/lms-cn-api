@@ -66,9 +66,17 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 
 	createdAt := time.Date(2026, 12, 7, 18, 30, 0, 0, time.UTC)
 	updatedAt := time.Date(2026, 12, 8, 1, 15, 0, 0, time.UTC)
-	export, err := userExportWorkbook([]User{{
+	export, err := userExportWorkbook([]UserWorkbookExportRow{{
 		ID: "synthetic-user", Identifier: "synthetic.001", FullName: "Guru Uji Sintetis",
-		Role: RoleTeacher, Status: StatusActive, PasswordHash: "synthetic-hash-do-not-export",
+		Role: RoleTeacher, Status: StatusActive,
+		CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}, {
+		ID: "synthetic-student", Identifier: "synthetic.002", FullName: "Siswa Uji Sintetis",
+		Role: RoleStudent, Status: StatusActive, ClassGroupName: "XI PPLG 2", AcademicYearName: "2026/2027",
+		CreatedAt: createdAt, UpdatedAt: updatedAt,
+	}, {
+		ID: "synthetic-unassigned", Identifier: "synthetic.003", FullName: "Siswa Belum Ditempatkan",
+		Role: RoleStudent, Status: StatusActive,
 		CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}})
 	if err != nil {
@@ -86,7 +94,7 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 	if got := strings.Join(output.GetSheetList(), "|"); got != "Pengguna" {
 		t.Fatalf("user report export should contain only its data sheet, got %q", got)
 	}
-	assertUserTableLayout(t, output, "Pengguna", "F")
+	assertUserTableLayout(t, output, "Pengguna", "G")
 	exportRows, err := output.GetRows("Pengguna")
 	if err != nil {
 		t.Fatalf("read synthetic export: %v", err)
@@ -94,8 +102,14 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 	if len(exportRows) < 4 || strings.Join(exportRows[2], "|") != strings.Join(userExportHeaders, "|") {
 		t.Fatalf("unexpected export header contract: %#v", exportRows)
 	}
-	if got := exportRows[3]; len(got) != len(userExportHeaders) || got[4] != "2026-12-08 01:30" || got[5] != "2026-12-08 08:15" {
+	if got := exportRows[3]; len(got) != len(userExportHeaders) || got[3] != "" || got[5] != "2026-12-08 01:30" || got[6] != "2026-12-08 08:15" {
 		t.Fatalf("export dates should be formatted in WIB: %#v", got)
+	}
+	if got := exportRows[4]; len(got) != len(userExportHeaders) || got[3] != "XI PPLG 2 · 2026/2027" {
+		t.Fatalf("student export should use the direct administrative class assignment and year: %#v", got)
+	}
+	if got := exportRows[5]; len(got) != len(userExportHeaders) || got[3] != "" {
+		t.Fatalf("unassigned students should have a blank class cell: %#v", got)
 	}
 	if _, err := parseUserWorkbook(export); err == nil {
 		t.Fatal("six-column user report should remain distinct from the four-column import template")
@@ -103,6 +117,27 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 	styles := zipEntry(t, export, "xl/styles.xml")
 	if !bytes.Contains(styles, []byte("Calibri")) || !bytes.Contains(styles, []byte(`val="11"`)) {
 		t.Fatal("shared XLSX styles should use Calibri with 11 pt body text")
+	}
+}
+
+func TestValidUserExportRoleRespectsActorManagedScope(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		actorRole string
+		scope     UserWorkbookScope
+		role      string
+		want      bool
+	}{
+		{name: "admin can export curriculum role it manages", actorRole: string(RoleAdmin), scope: UserWorkbookManaged, role: string(RoleCurriculum), want: true},
+		{name: "admin managed export excludes principal", actorRole: string(RoleAdmin), scope: UserWorkbookManaged, role: string(RolePrincipal), want: false},
+		{name: "superadmin managed scope stays teacher student", actorRole: string(RoleSuperadmin), scope: UserWorkbookManaged, role: string(RoleAdmin), want: false},
+		{name: "superadmin all scope allows principal", actorRole: string(RoleSuperadmin), scope: UserWorkbookAll, role: string(RolePrincipal), want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := validUserExportRole(test.actorRole, test.scope, test.role); got != test.want {
+				t.Fatalf("validUserExportRole(%q, %q, %q) = %v, want %v", test.actorRole, test.scope, test.role, got, test.want)
+			}
+		})
 	}
 }
 

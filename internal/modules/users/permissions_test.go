@@ -15,7 +15,7 @@ func TestCreateRolePolicySeparatesAdminAndSuperadmin(t *testing.T) {
 	}{
 		{actor: RoleSuperadmin, allowed: creatableRoles},
 		{actor: RolePrincipal, allowed: []Role{RoleCurriculum, RoleAdmin, RoleTeacher, RoleStudent}},
-		{actor: RoleAdmin, allowed: []Role{RoleTeacher, RoleStudent}},
+		{actor: RoleAdmin, allowed: []Role{RoleCurriculum, RoleAdmin, RoleTeacher, RoleStudent}},
 	} {
 		allowed := make(map[Role]bool, len(test.allowed))
 		for _, role := range test.allowed {
@@ -46,10 +46,13 @@ func TestAdministrativeTargetBoundary(t *testing.T) {
 		for _, target := range []Role{RoleSuperadmin, RolePrincipal, RoleCurriculum, RoleAdmin, RoleTeacher, RoleStudent} {
 			allowed := actor == RoleSuperadmin ||
 				(actor == RolePrincipal && (target == RoleCurriculum || target == RoleAdmin || target == RoleTeacher || target == RoleStudent)) ||
-				(actor == RoleAdmin && (target == RoleTeacher || target == RoleStudent))
-			err := canManageTarget(authz.Principal{Role: string(actor)}, User{Role: target})
+				(actor == RoleAdmin && isAdminManagedRole(target))
+			err := canManageTarget(
+				authz.Principal{UserID: "synthetic-actor", Role: string(actor)},
+				User{ID: "synthetic-target", Role: target},
+			)
 			if (err == nil) != allowed {
-				t.Fatalf("actor %s target %s", actor, target)
+				t.Fatalf("actor %s target %s: allowed=%v err=%v", actor, target, allowed, err)
 			}
 		}
 	}
@@ -72,7 +75,7 @@ func TestSensitiveActionsDenyBeforeDatabase(t *testing.T) {
 }
 
 func TestUpdateValidationReturnsFieldErrors(t *testing.T) {
-	err := validateUpdateRequest(UpdateRequest{
+	err := validateUpdateRequest(string(RoleAdmin), UpdateRequest{
 		FullName: " ", Identifier: "ab", Role: RolePrincipal,
 		NewPassword: "short", Status: "paused",
 	})
@@ -88,10 +91,29 @@ func TestUpdateValidationReturnsFieldErrors(t *testing.T) {
 }
 
 func TestUpdateValidationAllowsOptionalPasswordAndManagedRoles(t *testing.T) {
-	if err := validateUpdateRequest(UpdateRequest{
+	for _, role := range []Role{RoleTeacher, RoleStudent, RoleAdmin, RoleCurriculum} {
+		if err := validateUpdateRequest(string(RoleAdmin), UpdateRequest{
+			FullName: "Pengguna Sintetis", Identifier: "synthetic.user", Role: role,
+		}); err != nil {
+			t.Errorf("admin role %s should be valid in the directory: %v", role, err)
+		}
+	}
+	for _, role := range []Role{RolePrincipal, RoleSuperadmin} {
+		if err := validateUpdateRequest(string(RoleAdmin), UpdateRequest{
+			FullName: "Pengguna Sintetis", Identifier: "synthetic.user", Role: role,
+		}); err == nil {
+			t.Errorf("admin role %s should be rejected in the directory", role)
+		}
+	}
+	if err := validateUpdateRequest(string(RoleSuperadmin), UpdateRequest{
 		FullName: "Guru Sintetis", Identifier: "synthetic.teacher", Role: RoleStudent,
 	}); err != nil {
-		t.Fatalf("empty optional password should be accepted: %v", err)
+		t.Fatalf("existing teacher/student edit should remain valid: %v", err)
+	}
+	if err := validateUpdateRequest(string(RoleSuperadmin), UpdateRequest{
+		FullName: "Pengguna Sintetis", Identifier: "synthetic.user", Role: RoleCurriculum,
+	}); err == nil {
+		t.Fatal("directory edit should not expand Superadmin's managed route scope")
 	}
 }
 
@@ -103,42 +125,73 @@ func TestManagedAccountEditProtectsPrivilegedTargets(t *testing.T) {
 	}
 	for _, role := range []Role{RoleSuperadmin, RolePrincipal, RoleCurriculum, RoleAdmin} {
 		if err := requireManagedAccount(role); err == nil {
-			t.Errorf("privileged role %s was accepted by the directory editor", role)
+			t.Errorf("non-directory role %s was accepted by the existing managed-account policy", role)
 		}
 	}
 }
 
-func TestDeleteTargetBoundaryPreservesAdminScope(t *testing.T) {
+func TestAdminDirectoryCanManageOnlyFourOperationalRoles(t *testing.T) {
+	for _, role := range []Role{RoleTeacher, RoleStudent, RoleAdmin, RoleCurriculum} {
+		if err := requireAdminManagedAccount(role); err != nil {
+			t.Errorf("admin-managed role %s was rejected: %v", role, err)
+		}
+	}
+	for _, role := range []Role{RoleSuperadmin, RolePrincipal} {
+		if err := requireAdminManagedAccount(role); err == nil {
+			t.Errorf("protected role %s was admitted to the admin directory", role)
+		}
+	}
+}
+
+func TestAdminCannotManageItsOwnAccount(t *testing.T) {
+	actor := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	if err := canManageTarget(actor, User{ID: actor.UserID, Role: RoleAdmin}); err == nil {
+		t.Fatal("admin self-management was admitted")
+	}
+}
+
+func TestDeleteTargetBoundaryPreservesRoleMatrixAndSelfProtection(t *testing.T) {
 	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
-	for _, role := range []Role{RoleTeacher, RoleStudent} {
+	for _, role := range []Role{RoleTeacher, RoleStudent, RoleAdmin, RoleCurriculum} {
 		if err := canDeleteTarget(admin, User{ID: "synthetic-target", Role: role}); err != nil {
-			t.Errorf("admin could not manage target role %s: %v", role, err)
+			t.Errorf("admin could not delete unlinked target role %s: %v", role, err)
 		}
 	}
-	for _, role := range []Role{RoleSuperadmin, RolePrincipal, RoleCurriculum, RoleAdmin} {
+	for _, role := range []Role{RoleSuperadmin, RolePrincipal} {
 		if err := canDeleteTarget(admin, User{ID: "synthetic-target", Role: role}); err == nil {
-			t.Errorf("admin could delete privileged role %s", role)
+			t.Errorf("admin could delete protected role %s", role)
 		}
 	}
-	if err := canDeleteTarget(admin, User{ID: admin.UserID, Role: RoleTeacher}); err == nil {
+	if err := canDeleteTarget(admin, User{ID: admin.UserID, Role: RoleAdmin}); err == nil {
 		t.Fatal("self deletion was admitted")
 	}
 }
 
-func TestManagedUserListScopeDoesNotExposePrivilegedRoles(t *testing.T) {
-	for _, actor := range []authz.Principal{
-		{UserID: "synthetic-admin", Role: string(RoleAdmin)},
-		{UserID: "synthetic-superadmin", Role: string(RoleSuperadmin)},
-	} {
-		for _, role := range []string{"", string(RoleTeacher), string(RoleStudent)} {
-			if err := authorizeUserListScope(actor, "managed", role); err != nil {
-				t.Errorf("managed scope rejected actor=%s role=%s: %v", actor.Role, role, err)
-			}
-		}
-		if err := authorizeUserListScope(actor, "managed", string(RoleAdmin)); err == nil {
-			t.Errorf("managed scope admitted privileged role for actor=%s", actor.Role)
+func TestManagedUserListScopeMatchesAdminAndSuperadminRoleMatrices(t *testing.T) {
+	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	for _, role := range []string{"", string(RoleTeacher), string(RoleStudent), string(RoleAdmin), string(RoleCurriculum)} {
+		if err := authorizeUserListScope(admin, "managed", role); err != nil {
+			t.Errorf("admin managed scope rejected role=%s: %v", role, err)
 		}
 	}
+	for _, role := range []string{string(RolePrincipal), string(RoleSuperadmin)} {
+		if err := authorizeUserListScope(admin, "managed", role); err == nil {
+			t.Errorf("admin managed scope admitted role=%s", role)
+		}
+	}
+
+	superadmin := authz.Principal{UserID: "synthetic-superadmin", Role: string(RoleSuperadmin)}
+	for _, role := range []string{"", string(RoleTeacher), string(RoleStudent)} {
+		if err := authorizeUserListScope(superadmin, "managed", role); err != nil {
+			t.Errorf("superadmin managed scope rejected existing role=%s: %v", role, err)
+		}
+	}
+	for _, role := range []string{string(RoleAdmin), string(RoleCurriculum), string(RolePrincipal), string(RoleSuperadmin)} {
+		if err := authorizeUserListScope(superadmin, "managed", role); err == nil {
+			t.Errorf("superadmin managed scope expanded to role=%s", role)
+		}
+	}
+
 	principal := authz.Principal{UserID: "synthetic-principal", Role: string(RolePrincipal)}
 	if err := authorizeUserListScope(principal, "managed", ""); err == nil {
 		t.Fatal("managed user directory was extended to the principal")

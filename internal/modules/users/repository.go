@@ -15,6 +15,7 @@ import (
 
 var ErrNotFound = errors.New("user not found")
 var ErrAcademicRecords = errors.New("user has academic records")
+var ErrClassGroupNotFound = errors.New("class group not found")
 
 type Repository struct{ db *gorm.DB }
 
@@ -26,11 +27,36 @@ func (r *Repository) Create(ctx context.Context, user *User) error {
 
 func (r *Repository) CreateAudited(ctx context.Context, user *User, event audit.Record) error {
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if user.ClassGroupID != nil {
+			if err := ensureClassGroupExists(tx, *user.ClassGroupID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Create(user).Error; err != nil {
 			return err
 		}
 		return audit.NewService(tx).Record(ctx, event)
 	})
+}
+
+func (r *Repository) ClassGroupExists(ctx context.Context, id string) (bool, error) {
+	err := ensureClassGroupExists(r.db.WithContext(ctx), id)
+	if errors.Is(err, ErrClassGroupNotFound) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func ensureClassGroupExists(db *gorm.DB, id string) error {
+	var classGroup struct {
+		ID string
+	}
+	err := db.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Table("class_groups").Select("id").Where("id = ?", id).Take(&classGroup).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ErrClassGroupNotFound
+	}
+	return err
 }
 
 func (r *Repository) CreateImported(ctx context.Context, actorID string, records []userImportRecord) error {
@@ -78,6 +104,8 @@ func (r *Repository) List(ctx context.Context, page pagination.Request, search, 
 		}
 	case RolePrincipal:
 		query = query.Where("role IN ?", []Role{RoleCurriculum, RoleAdmin, RoleTeacher, RoleStudent})
+	case RoleAdmin:
+		query = query.Where("role IN ?", []Role{RoleAdmin, RoleCurriculum, RoleTeacher, RoleStudent})
 	default:
 		query = query.Where("role IN ?", []Role{RoleTeacher, RoleStudent})
 	}
@@ -141,19 +169,26 @@ func (r *Repository) StudentClassGroups(ctx context.Context, studentIDs []string
 	return result, nil
 }
 
-func (r *Repository) ListForWorkbook(ctx context.Context, scope UserWorkbookScope, search, role string, limit int) ([]User, error) {
-	query := r.db.WithContext(ctx).Model(&User{}).Select("id", "identifier", "full_name", "role", "status", "created_at", "updated_at")
+func (r *Repository) ListForWorkbook(ctx context.Context, actorRole string, scope UserWorkbookScope, search, role string, limit int) ([]UserWorkbookExportRow, error) {
+	query := r.db.WithContext(ctx).Table("users").
+		Select("users.id, users.identifier, users.full_name, users.role, users.status, users.created_at, users.updated_at, COALESCE(class_groups.name, '') AS class_group_name, COALESCE(academic_years.name, '') AS academic_year_name").
+		Joins("LEFT JOIN class_groups ON class_groups.id = users.class_group_id").
+		Joins("LEFT JOIN academic_years ON academic_years.id = class_groups.academic_year_id")
 	if scope == UserWorkbookManaged {
-		query = query.Where("role IN ?", []Role{RoleTeacher, RoleStudent})
+		roles := []Role{RoleTeacher, RoleStudent}
+		if actorRole == string(RoleAdmin) {
+			roles = append(roles, RoleAdmin, RoleCurriculum)
+		}
+		query = query.Where("users.role IN ?", roles)
 	}
 	if search = strings.TrimSpace(search); search != "" {
 		like := "%" + search + "%"
-		query = query.Where("identifier LIKE ? OR full_name LIKE ?", like, like)
+		query = query.Where("users.identifier LIKE ? OR users.full_name LIKE ?", like, like)
 	}
 	if role != "" {
-		query = query.Where("role = ?", role)
+		query = query.Where("users.role = ?", role)
 	}
-	var result []User
+	var result []UserWorkbookExportRow
 	err := query.Order("full_name ASC").Limit(limit).Find(&result).Error
 	return result, err
 }
@@ -241,12 +276,13 @@ func (r *Repository) DeleteUnlinked(ctx context.Context, id string, authorize fu
 
 func (r *Repository) HasAcademicRecords(ctx context.Context, user User) (bool, error) {
 	var count int64
-	args := make([]any, 18)
+	args := make([]any, 19)
 	for index := range args {
 		args[index] = user.ID
 	}
 	err := r.db.WithContext(ctx).Raw(`SELECT
 		(SELECT COUNT(*) FROM course_teachers WHERE teacher_id = ?) +
+		(SELECT COUNT(*) FROM class_groups WHERE homeroom_teacher_id = ?) +
 		(SELECT COUNT(*) FROM course_students WHERE student_id = ?) +
 		(SELECT COUNT(*) FROM questions WHERE author_id = ?) +
 		(SELECT COUNT(*) FROM exams WHERE author_id = ?) +

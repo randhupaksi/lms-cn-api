@@ -36,7 +36,19 @@ const (
 )
 
 var userImportHeaders = []string{"Nama lengkap", "Username / NIS / NIP", "Peran", "Kata sandi sementara"}
-var userExportHeaders = []string{"Nama lengkap", "Username / NIS / NIP", "Peran", "Status", "Dibuat (WIB)", "Diperbarui (WIB)"}
+var userExportHeaders = []string{"Nama lengkap", "Username / NIS / NIP", "Peran", "Kelas", "Status", "Dibuat (WIB)", "Diperbarui (WIB)"}
+
+type UserWorkbookExportRow struct {
+	ID               string
+	Identifier       string
+	FullName         string
+	Role             Role
+	Status           Status
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	ClassGroupName   string `gorm:"column:class_group_name"`
+	AcademicYearName string `gorm:"column:academic_year_name"`
+}
 
 type UserImportRowError struct {
 	Row     int    `json:"row"`
@@ -141,10 +153,10 @@ func (s *Service) ExportUserWorkbook(ctx context.Context, actor authz.Principal,
 	if err := authorizeUserWorkbook(actor, scope); err != nil {
 		return nil, err
 	}
-	if !validUserExportRole(scope, role) {
+	if !validUserExportRole(actor.Role, scope, role) {
 		return nil, apperror.New(http.StatusUnprocessableEntity, "USER_EXPORT_FILTER_INVALID", "Filter peran tidak sesuai dengan cakupan ekspor.")
 	}
-	rows, err := s.repository.ListForWorkbook(ctx, scope, strings.TrimSpace(search), role, maxUserExportRows+1)
+	rows, err := s.repository.ListForWorkbook(ctx, actor.Role, scope, strings.TrimSpace(search), role, maxUserExportRows+1)
 	if err != nil {
 		return nil, apperror.Wrap(http.StatusInternalServerError, "USER_EXPORT_READ_FAILED", "Pengguna belum dapat diekspor.", err)
 	}
@@ -278,11 +290,14 @@ func authorizeUserWorkbook(actor authz.Principal, scope UserWorkbookScope) error
 	return nil
 }
 
-func validUserExportRole(scope UserWorkbookScope, role string) bool {
+func validUserExportRole(actorRole string, scope UserWorkbookScope, role string) bool {
 	if role == "" {
 		return true
 	}
 	if scope == UserWorkbookManaged {
+		if actorRole == string(RoleAdmin) {
+			return role == string(RoleTeacher) || role == string(RoleStudent) || role == string(RoleAdmin) || role == string(RoleCurriculum)
+		}
 		return role == string(RoleTeacher) || role == string(RoleStudent)
 	}
 	switch Role(role) {
@@ -428,7 +443,7 @@ func userWorkbookTemplate(scope UserWorkbookScope) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func userExportWorkbook(rows []User) ([]byte, error) {
+func userExportWorkbook(rows []UserWorkbookExportRow) ([]byte, error) {
 	file := excelize.NewFile()
 	defer file.Close()
 	if err := file.SetSheetName("Sheet1", "Pengguna"); err != nil {
@@ -441,17 +456,25 @@ func userExportWorkbook(rows []User) ([]byte, error) {
 		if user.Status == StatusInactive {
 			status = "Nonaktif"
 		}
+		className := ""
+		if user.Role == RoleStudent {
+			className = user.ClassGroupName
+			if className != "" && user.AcademicYearName != "" {
+				className += " · " + user.AcademicYearName
+			}
+		}
 		data = append(data, []any{
 			user.FullName,
 			user.Identifier,
 			string(user.Role),
+			className,
 			status,
 			user.CreatedAt.In(wib).Format("2006-01-02 15:04"),
 			user.UpdatedAt.In(wib).Format("2006-01-02 15:04"),
 		})
 	}
-	note := "Ekspor berisi identitas akun dan waktu dalam WIB. Password dan hash password tidak pernah disertakan."
-	if err := xlsxstyle.WriteTableSheet(file, "Pengguna", note, userExportHeaders, data, []float64{34, 32, 22, 18, 22, 22}); err != nil {
+	note := "Kelas menunjukkan penempatan administratif siswa saat file dibuat; untuk peran lain atau siswa tanpa kelas nilainya kosong. Password dan hash password tidak pernah disertakan. Waktu ditampilkan dalam WIB."
+	if err := xlsxstyle.WriteTableSheet(file, "Pengguna", note, userExportHeaders, data, []float64{34, 32, 22, 30, 18, 22, 22}); err != nil {
 		return nil, err
 	}
 	buffer, err := file.WriteToBuffer()
