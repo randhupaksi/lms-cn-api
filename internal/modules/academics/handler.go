@@ -23,9 +23,13 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.PUT("/academic-years/:academicYearID", h.updateAcademicYear)
 	api.DELETE("/academic-years/:academicYearID", h.deleteAcademicYear)
 	api.GET("/class-groups", h.listClassGroups)
+	api.GET("/class-groups/:classGroupID/overview", h.classGroupOverview)
 	api.POST("/class-groups", h.createClassGroup)
 	api.PUT("/class-groups/:classGroupID", h.updateClassGroup)
 	api.DELETE("/class-groups/:classGroupID", h.deleteClassGroup)
+	api.PUT("/class-groups/:classGroupID/homeroom", h.setHomeroomTeacher)
+	api.DELETE("/class-groups/:classGroupID/homeroom", h.unassignHomeroomTeacher)
+	api.GET("/teacher/homeroom", h.teacherHomeroom)
 	api.GET("/subjects", h.listSubjects)
 	api.POST("/subjects", h.createSubject)
 	api.PUT("/subjects/:subjectID", h.updateSubject)
@@ -37,6 +41,8 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.GET("/courses/:courseID/members", h.courseMembers)
 	api.PUT("/courses/:courseID/teachers", h.assignTeachers)
 	api.PUT("/courses/:courseID/students", h.assignStudents)
+	api.PATCH("/courses/:courseID/teachers", h.updateTeachers)
+	api.PATCH("/courses/:courseID/students", h.updateStudents)
 }
 
 func (h *Handler) courseMembers(c *gin.Context) {
@@ -96,6 +102,49 @@ func (h *Handler) listClassGroups(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	data, err := h.service.ListClassGroups(c.Request.Context(), principal, c.Query("academic_year_id"))
 	respond(c, http.StatusOK, "Kelas berhasil dimuat", data, err)
+}
+
+func (h *Handler) classGroupOverview(c *gin.Context) {
+	id, err := request.RequireID(c, "classGroupID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.ClassGroupOverview(c.Request.Context(), principal, id)
+	respond(c, http.StatusOK, "Ringkasan kelas berhasil dimuat", data, err)
+}
+
+func (h *Handler) setHomeroomTeacher(c *gin.Context) {
+	id, err := request.RequireID(c, "classGroupID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	var body AssignHomeroomTeacherRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.SetHomeroomTeacher(c.Request.Context(), principal, id, body.TeacherID)
+	respond(c, http.StatusOK, "Wali kelas berhasil ditetapkan", data, err)
+}
+
+func (h *Handler) unassignHomeroomTeacher(c *gin.Context) {
+	id, err := request.RequireID(c, "classGroupID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	err = h.service.UnassignHomeroomTeacher(c.Request.Context(), principal, id)
+	respond(c, http.StatusOK, "Wali kelas berhasil dihapus", nil, err)
+}
+
+func (h *Handler) teacherHomeroom(c *gin.Context) {
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.TeacherHomeroom(c.Request.Context(), principal)
+	respond(c, http.StatusOK, "Daftar wali kelas berhasil dimuat", data, err)
 }
 
 func (h *Handler) createClassGroup(c *gin.Context) {
@@ -229,6 +278,32 @@ func (h *Handler) assignTeachers(c *gin.Context) {
 
 func (h *Handler) assignStudents(c *gin.Context) {
 	h.assignMembers(c, h.service.AssignStudents, "Peserta course berhasil diperbarui")
+}
+
+func (h *Handler) updateTeachers(c *gin.Context) {
+	h.updateMembers(c, h.service.UpdateTeachers, "Guru course berhasil diperbarui")
+}
+
+func (h *Handler) updateStudents(c *gin.Context) {
+	h.updateMembers(c, h.service.UpdateStudents, "Siswa course berhasil diperbarui")
+}
+
+func (h *Handler) updateMembers(c *gin.Context, action func(ctx context.Context, actor authz.Principal, courseID string, request UpdateMembersRequest) error, message string) {
+	courseID, err := request.RequireID(c, "courseID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	var body UpdateMembersRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	if err := action(c.Request.Context(), principal, courseID, body); err != nil {
+		response.FromError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, message, nil)
 }
 
 func (h *Handler) assignMembers(c *gin.Context, action func(ctx context.Context, actor authz.Principal, courseID string, userIDs []string) error, message string) {

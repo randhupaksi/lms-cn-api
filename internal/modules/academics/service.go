@@ -44,7 +44,7 @@ func mapDeleteError(err error, kind string) error {
 	if errors.Is(err, ErrHasDependencies) {
 		messages := map[string]string{
 			"academic_year": "Tahun ajaran masih memiliki kelas atau course dan tidak dapat dihapus. Nonaktifkan tahun ajaran jika masih perlu disimpan.",
-			"class_group":   "Kelas masih digunakan oleh course dan tidak dapat dihapus.",
+			"class_group":   "Kelas masih memiliki course, siswa yang ditetapkan langsung, atau wali kelas dan tidak dapat dihapus.",
 			"subject":       "Mata pelajaran masih digunakan oleh course dan tidak dapat dihapus.",
 			"course":        "Course masih memiliki anggota, soal atau ujian, materi, tugas, kuis, pengumuman, atau riwayat. Arsipkan course jika datanya masih diperlukan.",
 		}
@@ -166,6 +166,95 @@ func (s *Service) ListClassGroups(ctx context.Context, actor authz.Principal, ye
 		result[i] = toClassGroupResponse(value)
 	}
 	return result, nil
+}
+
+func (s *Service) ClassGroupOverview(ctx context.Context, actor authz.Principal, classGroupID string) (ClassGroupOverviewResponse, error) {
+	if err := requireAcademicManager(actor); err != nil {
+		return ClassGroupOverviewResponse{}, err
+	}
+	data, err := s.repository.FindClassGroupOverview(ctx, classGroupID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ClassGroupOverviewResponse{}, apperror.New(http.StatusNotFound, "ACADEMIC_NOT_FOUND", "Data akademik tidak ditemukan")
+		}
+		return ClassGroupOverviewResponse{}, internalReadError(err)
+	}
+
+	return toClassGroupOverviewResponse(data), nil
+}
+
+func validateHomeroomTeacherID(raw string) (string, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", apperror.New(http.StatusUnprocessableEntity, "HOMEROOM_TEACHER_INVALID", "Pilih guru aktif yang valid untuk menjadi wali kelas")
+	}
+	return parsed.String(), nil
+}
+
+func mapHomeroomAssignmentError(err error) error {
+	if errors.Is(err, ErrNotFound) {
+		return apperror.New(http.StatusNotFound, "ACADEMIC_NOT_FOUND", "Data akademik tidak ditemukan")
+	}
+	if errors.Is(err, ErrInvalidHomeroomTeacher) {
+		return apperror.New(http.StatusUnprocessableEntity, "HOMEROOM_TEACHER_INVALID", "Pilih guru aktif yang valid untuk menjadi wali kelas")
+	}
+	return apperror.Wrap(http.StatusInternalServerError, "HOMEROOM_ASSIGNMENT_FAILED", "Penetapan wali kelas belum dapat disimpan", err)
+}
+
+func (s *Service) SetHomeroomTeacher(ctx context.Context, actor authz.Principal, classGroupID, teacherID string) (HomeroomAssignmentResponse, error) {
+	if err := requireAcademicManager(actor); err != nil {
+		return HomeroomAssignmentResponse{}, err
+	}
+	validatedTeacherID, err := validateHomeroomTeacherID(teacherID)
+	if err != nil {
+		return HomeroomAssignmentResponse{}, err
+	}
+	teacher, changed, err := s.repository.SetHomeroomTeacher(ctx, classGroupID, validatedTeacherID)
+	if err != nil {
+		return HomeroomAssignmentResponse{}, mapHomeroomAssignmentError(err)
+	}
+	if changed {
+		audit.RecordBestEffort(ctx, s.audit, audit.Record{
+			ActorID: actor.UserID, Action: "class_group.homeroom_assigned", EntityType: "class_group", EntityID: classGroupID,
+			Metadata: map[string]any{"teacher_id": validatedTeacherID},
+		})
+	}
+	responseTeacher := toHomeroomTeacherResponse(teacher)
+	return HomeroomAssignmentResponse{ClassGroupID: classGroupID, Teacher: &responseTeacher}, nil
+}
+
+func (s *Service) UnassignHomeroomTeacher(ctx context.Context, actor authz.Principal, classGroupID string) error {
+	if err := requireAcademicManager(actor); err != nil {
+		return err
+	}
+	previousTeacherID, changed, err := s.repository.UnassignHomeroomTeacher(ctx, classGroupID)
+	if err != nil {
+		return mapHomeroomAssignmentError(err)
+	}
+	if changed {
+		audit.RecordBestEffort(ctx, s.audit, audit.Record{
+			ActorID: actor.UserID, Action: "class_group.homeroom_unassigned", EntityType: "class_group", EntityID: classGroupID,
+			Metadata: map[string]any{"teacher_id": previousTeacherID},
+		})
+	}
+	return nil
+}
+
+func (s *Service) TeacherHomeroom(ctx context.Context, actor authz.Principal) (TeacherHomeroomResponse, error) {
+	if err := actor.RequireRole(string(users.RoleTeacher)); err != nil {
+		return TeacherHomeroomResponse{}, err
+	}
+	if strings.TrimSpace(actor.UserID) == "" {
+		return TeacherHomeroomResponse{}, apperror.New(http.StatusForbidden, "HOMEROOM_ACCESS_DENIED", "Daftar wali kelas tidak tersedia untuk akun ini")
+	}
+	data, err := s.repository.FindTeacherHomeroom(ctx, actor.UserID)
+	if errors.Is(err, ErrInvalidHomeroomTeacher) {
+		return TeacherHomeroomResponse{}, apperror.New(http.StatusForbidden, "HOMEROOM_ACCESS_DENIED", "Daftar wali kelas tidak tersedia untuk akun ini")
+	}
+	if err != nil {
+		return TeacherHomeroomResponse{}, internalReadError(err)
+	}
+	return toTeacherHomeroomResponse(data), nil
 }
 
 func (s *Service) CreateSubject(ctx context.Context, actor authz.Principal, request CreateSubjectRequest) (SubjectResponse, error) {
@@ -299,6 +388,41 @@ func (s *Service) AssignStudents(ctx context.Context, actor authz.Principal, cou
 	return nil
 }
 
+func (s *Service) UpdateTeachers(ctx context.Context, actor authz.Principal, courseID string, request UpdateMembersRequest) error {
+	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin)); err != nil {
+		return err
+	}
+	if err := validateMemberDelta(request); err != nil {
+		return err
+	}
+	if err := s.repository.UpdateTeachers(ctx, courseID, request.ExpectedUserIDs, request.AddUserIDs, request.RemoveUserIDs); err != nil {
+		return mapAssignmentError(err)
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "course.teachers_changed", EntityType: "course", EntityID: courseID, Metadata: map[string]any{"added": len(request.AddUserIDs), "removed": len(request.RemoveUserIDs)}})
+	return nil
+}
+
+func (s *Service) UpdateStudents(ctx context.Context, actor authz.Principal, courseID string, request UpdateMembersRequest) error {
+	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleAdmin)); err != nil {
+		return err
+	}
+	if err := validateMemberDelta(request); err != nil {
+		return err
+	}
+	if err := s.repository.UpdateStudents(ctx, courseID, request.ExpectedUserIDs, request.AddUserIDs, request.RemoveUserIDs); err != nil {
+		return mapAssignmentError(err)
+	}
+	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "course.students_changed", EntityType: "course", EntityID: courseID, Metadata: map[string]any{"added": len(request.AddUserIDs), "removed": len(request.RemoveUserIDs)}})
+	return nil
+}
+
+func validateMemberDelta(request UpdateMembersRequest) error {
+	if request.ExpectedUserIDs == nil || len(request.ExpectedUserIDs) > 500 || len(request.AddUserIDs) > 500 || len(request.RemoveUserIDs) > 500 || !validMemberIDs(request.ExpectedUserIDs) || !validMemberIDs(request.AddUserIDs) || !validMemberIDs(request.RemoveUserIDs) || intersects(request.AddUserIDs, request.RemoveUserIDs) {
+		return apperror.New(http.StatusUnprocessableEntity, "COURSE_MEMBER_CHANGE_INVALID", "Perubahan anggota course tidak valid. Muat ulang daftar anggota lalu coba lagi")
+	}
+	return nil
+}
+
 func (s *Service) CourseMembers(ctx context.Context, actor authz.Principal, courseID string) (CourseMembersResponse, error) {
 	if err := s.RequireCourseManager(ctx, actor, courseID); err != nil {
 		return CourseMembersResponse{}, err
@@ -359,8 +483,26 @@ func mapWriteError(err error, conflictMessage string) error {
 }
 
 func mapAssignmentError(err error) error {
+	if errors.Is(err, ErrCourseNotFound) {
+		return apperror.New(http.StatusNotFound, "COURSE_NOT_FOUND", "Course tidak ditemukan")
+	}
 	if errors.Is(err, ErrNotFound) {
 		return apperror.New(http.StatusUnprocessableEntity, "ASSIGNMENT_MEMBER_INVALID", "Ada pengguna yang tidak aktif atau role-nya tidak sesuai")
+	}
+	if errors.Is(err, ErrRosterConflict) {
+		return apperror.New(http.StatusConflict, "COURSE_ROSTER_CHANGED", "Daftar anggota berubah. Muat ulang sebelum menyimpan lagi")
+	}
+	if errors.Is(err, ErrLastTeacher) {
+		return apperror.New(http.StatusConflict, "COURSE_TEACHER_REQUIRED", "Course harus tetap memiliki sedikitnya satu guru pengelola")
+	}
+	if errors.Is(err, ErrStudentHistory) {
+		return apperror.New(http.StatusConflict, "COURSE_STUDENT_HAS_HISTORY", "Siswa memiliki pengumpulan tugas, progres materi, atau attempt kuis/ujian pada course ini. Selesaikan pengelolaan histori terlebih dahulu")
+	}
+	if errors.Is(err, ErrActiveExamParticipant) {
+		return apperror.New(http.StatusConflict, "COURSE_STUDENT_ACTIVE_EXAM", "Siswa masih terdaftar pada ujian yang sedang atau akan berlangsung")
+	}
+	if errors.Is(err, ErrInvalidMemberChange) {
+		return apperror.New(http.StatusUnprocessableEntity, "COURSE_MEMBER_CHANGE_INVALID", "Daftar anggota tidak konsisten. Muat ulang lalu coba lagi")
 	}
 	return apperror.Wrap(http.StatusInternalServerError, "ASSIGNMENT_FAILED", "Gagal menyimpan assignment", err)
 }
