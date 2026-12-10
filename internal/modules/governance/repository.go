@@ -10,6 +10,19 @@ type Repository struct{ db *gorm.DB }
 
 func NewRepository(db *gorm.DB) *Repository { return &Repository{db: db} }
 
+func scopeToAssignedCourse(q *gorm.DB, courseIDExpr, userID string) *gorm.DB {
+	return q.Where("EXISTS (SELECT 1 FROM course_teachers ct WHERE ct.course_id="+courseIDExpr+" AND ct.teacher_id=?)", userID)
+}
+
+func qualityGroupHasCourseScope(key string) bool {
+	switch key {
+	case "courses_without_teachers", "courses_without_students", "exams_without_questions", "exams_without_participants":
+		return true
+	default:
+		return false
+	}
+}
+
 const examSelect = `e.id, e.title, e.course_id, c.name AS course_name, cg.name AS class_name,
  e.status, e.starts_at, e.ends_at, e.duration_minutes,
  (SELECT COUNT(*) FROM exam_questions q WHERE q.exam_id = e.id) AS question_count,
@@ -22,7 +35,7 @@ const examSelect = `e.id, e.title, e.course_id, c.name AS course_name, cg.name A
 func (r *Repository) Exams(ctx context.Context, page, size int, search, role, userID string) ([]ExamReadiness, int64, error) {
 	q := r.db.WithContext(ctx).Table("exams e").Joins("JOIN courses c ON c.id=e.course_id").Joins("JOIN class_groups cg ON cg.id=c.class_group_id")
 	if role == "teacher" || role == "curriculum" {
-		q = q.Where("EXISTS (SELECT 1 FROM course_teachers ct WHERE ct.course_id=e.course_id AND ct.teacher_id=?)", userID)
+		q = scopeToAssignedCourse(q, "e.course_id", userID)
 	}
 	if search != "" {
 		q = q.Where("e.title LIKE ? OR c.name LIKE ?", "%"+search+"%", "%"+search+"%")
@@ -64,7 +77,11 @@ func (r *Repository) Overview(ctx context.Context, now time.Time) (Overview, []S
 	return result, states, err
 }
 
-func (r *Repository) Quality(ctx context.Context) ([]QualityGroup, error) {
+func (r *Repository) Quality(ctx context.Context, scope ...string) ([]QualityGroup, error) {
+	role, userID := "", ""
+	if len(scope) >= 2 {
+		role, userID = scope[0], scope[1]
+	}
 	definitions := []struct{ key, title, description, from, where, label string }{
 		{"students_without_courses", "Siswa belum memiliki course", "Hubungkan siswa aktif ke course melalui pengelolaan akademik.", "users u", "u.role='student' AND u.status='active' AND NOT EXISTS (SELECT 1 FROM course_students cs WHERE cs.student_id=u.id)", "u.full_name"},
 		{"teachers_without_courses", "Guru belum ditugaskan", "Tinjau guru aktif yang belum memiliki penugasan mengajar.", "users u", "u.role='teacher' AND u.status='active' AND NOT EXISTS (SELECT 1 FROM course_teachers ct WHERE ct.teacher_id=u.id)", "u.full_name"},
@@ -75,8 +92,19 @@ func (r *Repository) Quality(ctx context.Context) ([]QualityGroup, error) {
 	}
 	groups := make([]QualityGroup, 0, len(definitions))
 	for _, d := range definitions {
+		if role == "curriculum" && !qualityGroupHasCourseScope(d.key) {
+			// Unassigned users have no course/class relation to scope safely.
+			continue
+		}
 		g := QualityGroup{Key: d.key, Title: d.title, Description: d.description, Samples: []Finding{}}
 		q := r.db.WithContext(ctx).Table(d.from).Where(d.where)
+		if role == "curriculum" {
+			if d.key == "courses_without_teachers" || d.key == "courses_without_students" {
+				q = scopeToAssignedCourse(q, "u.id", userID)
+			} else {
+				q = scopeToAssignedCourse(q, "u.course_id", userID)
+			}
+		}
 		if err := q.Count(&g.Count).Error; err != nil {
 			return nil, err
 		}
@@ -109,8 +137,11 @@ func (r *Repository) History(ctx context.Context) ([]ChangeRow, error) {
 	err := r.db.WithContext(ctx).Table("school_setting_changes s").Select("s.*,u.full_name AS actor_name").Joins("JOIN users u ON u.id=s.actor_id").Order("s.created_at DESC").Limit(50).Scan(&rows).Error
 	return rows, err
 }
-func (r *Repository) Reports(ctx context.Context, year, classID string, page, size int) ([]CourseReport, int64, error) {
+func (r *Repository) Reports(ctx context.Context, year, classID string, page, size int, scope ...string) ([]CourseReport, int64, error) {
 	q := r.db.WithContext(ctx).Table("courses c").Joins("JOIN class_groups g ON g.id=c.class_group_id").Joins("JOIN academic_years y ON y.id=c.academic_year_id")
+	if len(scope) >= 2 && scope[0] == "curriculum" {
+		q = scopeToAssignedCourse(q, "c.id", scope[1])
+	}
 	if year != "" {
 		q = q.Where("c.academic_year_id=?", year)
 	}

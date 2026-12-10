@@ -11,12 +11,24 @@ import (
 	"time"
 )
 
+type governanceRepository interface {
+	Exams(context.Context, int, int, string, string, string) ([]ExamReadiness, int64, error)
+	UpcomingExams(context.Context, time.Time) ([]ExamReadiness, error)
+	Overview(context.Context, time.Time) (Overview, []StateCount, error)
+	Quality(context.Context, ...string) ([]QualityGroup, error)
+	ExamAgenda(context.Context, time.Time, time.Time) ([]AgendaItem, error)
+	Settings(context.Context) (Settings, error)
+	History(context.Context) ([]ChangeRow, error)
+	Reports(context.Context, string, string, int, int, ...string) ([]CourseReport, int64, error)
+	SaveSettings(context.Context, Settings, string, string) error
+}
+
 type Service struct {
-	repository *Repository
+	repository governanceRepository
 	now        func() time.Time
 }
 
-func NewService(repository *Repository) *Service {
+func NewService(repository governanceRepository) *Service {
 	return &Service{repository: repository, now: time.Now}
 }
 func owner(actor authz.Principal) error { return actor.RequireRole("superadmin", "principal") }
@@ -102,7 +114,7 @@ func (s *Service) Overview(ctx context.Context, a authz.Principal) (Overview, er
 	return value, err
 }
 func (s *Service) Exams(ctx context.Context, a authz.Principal, page, size int, search string) ([]ExamReadiness, int64, error) {
-	if err := staff(a); err != nil {
+	if err := academicCoordinator(a); err != nil {
 		return nil, 0, err
 	}
 	rows, total, err := s.repository.Exams(ctx, page, size, strings.TrimSpace(search), a.Role, a.UserID)
@@ -115,7 +127,13 @@ func (s *Service) Quality(ctx context.Context, a authz.Principal) ([]QualityGrou
 	if err := academicCoordinator(a); err != nil {
 		return nil, err
 	}
-	v, e := s.repository.Quality(ctx)
+	var v []QualityGroup
+	var e error
+	if a.Role == "curriculum" {
+		v, e = s.repository.Quality(ctx, a.Role, a.UserID)
+	} else {
+		v, e = s.repository.Quality(ctx)
+	}
 	return v, failure(e)
 }
 func (s *Service) Agenda(ctx context.Context, a authz.Principal, from, to time.Time) ([]AgendaItem, error) {
@@ -162,6 +180,6 @@ func (s *Service) Reports(ctx context.Context, a authz.Principal, year, classID 
 	if err := academicCoordinator(a); err != nil {
 		return nil, 0, err
 	}
-	v, n, e := s.repository.Reports(ctx, year, classID, page, size)
+	v, n, e := s.repository.Reports(ctx, year, classID, page, size, a.Role, a.UserID)
 	return v, n, failure(e)
 }
