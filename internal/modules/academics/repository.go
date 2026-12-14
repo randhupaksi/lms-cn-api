@@ -5,7 +5,6 @@ import (
 	"errors"
 	"sort"
 	"strings"
-	"time"
 
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/pagination"
@@ -17,18 +16,21 @@ import (
 var ErrNotFound = errors.New("academic resource not found")
 var ErrHasDependencies = errors.New("academic resource has dependencies")
 var ErrCourseNotFound = errors.New("course not found")
+var ErrAcademicYearInactive = errors.New("academic year is not active")
+var ErrCourseClassYearMismatch = errors.New("course class does not belong to the academic year")
+var ErrSubjectInactive = errors.New("course subject is inactive")
 var ErrRosterConflict = errors.New("course roster changed")
 var ErrLastTeacher = errors.New("course must have at least one teacher")
-var ErrStudentHistory = errors.New("student has course history")
-var ErrActiveExamParticipant = errors.New("student is assigned to an active exam")
 var ErrInvalidMemberChange = errors.New("invalid course member change")
 var ErrCourseStudentNotEnrolled = errors.New("student is not enrolled in course")
+var ErrStudentRosterDerived = errors.New("course student roster is derived from class placement")
 var ErrInvalidHomeroomTeacher = errors.New("homeroom teacher must be an active teacher")
 var courseDependencyTables = []struct{ table, column string }{
 	{"course_teachers", "course_id"}, {"course_students", "course_id"},
 	{"questions", "course_id"}, {"exams", "course_id"},
 	{"course_materials", "course_id"}, {"assignments", "course_id"},
 	{"practice_quizzes", "course_id"}, {"course_announcements", "course_id"},
+	{"course_schedule_plans", "course_id"},
 }
 
 func hasDependencies(counts ...int64) bool {
@@ -99,19 +101,19 @@ func (r *Repository) CreateClassGroup(ctx context.Context, value *ClassGroup) er
 
 func (r *Repository) UpdateClassGroup(ctx context.Context, id string, value ClassGroup) (ClassGroup, error) {
 	var current ClassGroup
-	err := r.db.WithContext(ctx).First(&current, "id = ?", id).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return ClassGroup{}, ErrNotFound
-	}
-	if err != nil {
-		return ClassGroup{}, err
-	}
-	err = r.db.WithContext(ctx).Model(&current).Updates(map[string]any{"name": value.Name, "grade_level": value.GradeLevel}).Error
-	if err != nil {
-		return ClassGroup{}, err
-	}
-	current.Name, current.GradeLevel = value.Name, value.GradeLevel
-	return current, nil
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := tx.Model(&current).Updates(map[string]any{"name": value.Name, "grade_level": value.GradeLevel}).Error; err != nil {
+			return err
+		}
+		current.Name, current.GradeLevel = value.Name, value.GradeLevel
+		return tx.Exec("UPDATE courses c JOIN subjects s ON s.id = c.subject_id SET c.name = CONCAT(s.name, ' · ', ?) WHERE c.class_group_id = ?", current.Name, id).Error
+	})
+	return current, err
 }
 
 func (r *Repository) DeleteClassGroup(ctx context.Context, id string) error {
@@ -210,7 +212,7 @@ func (r *Repository) FindClassGroupOverview(ctx context.Context, classGroupID st
 	if err != nil {
 		return classGroupOverviewData{}, err
 	}
-	students, err := loadCourseMembers(query, "course_students", "student_id", courseIDs)
+	students, err := loadCurrentCourseRoster(query, courseIDs)
 	if err != nil {
 		return classGroupOverviewData{}, err
 	}
@@ -234,10 +236,6 @@ func loadCourseMembers(db *gorm.DB, membershipTable, userColumn string, courseID
 		if userColumn != "teacher_id" {
 			return nil, errors.New("unsupported course membership column")
 		}
-	case "course_students":
-		if userColumn != "student_id" {
-			return nil, errors.New("unsupported course membership column")
-		}
 	default:
 		return nil, errors.New("unsupported course membership table")
 	}
@@ -257,6 +255,27 @@ func loadCourseMembers(db *gorm.DB, membershipTable, userColumn string, courseID
 				Role: row.Role, Status: row.Status,
 			},
 		})
+	}
+	return result, nil
+}
+
+func loadCurrentCourseRoster(db *gorm.DB, courseIDs []string) ([]courseMember, error) {
+	var rows []courseMemberRow
+	err := db.Table("users u").
+		Select("c.id AS course_id, u.id AS id, u.identifier AS identifier, u.full_name AS full_name, u.role AS role, u.status AS status").
+		Joins("JOIN class_groups cg ON cg.id = u.class_group_id").
+		Joins("JOIN courses c ON c.class_group_id = cg.id AND c.academic_year_id = cg.academic_year_id").
+		Joins("JOIN academic_years ay ON ay.id = cg.academic_year_id").
+		Where("c.id IN ? AND c.status = 'active' AND ay.status = 'active' AND u.role = ? AND u.status = ?", courseIDs, users.RoleStudent, users.StatusActive).
+		Order("u.full_name ASC, u.id ASC").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	result := make([]courseMember, 0, len(rows))
+	for _, row := range rows {
+		result = append(result, courseMember{CourseID: row.CourseID, User: users.User{
+			ID: row.ID, Identifier: row.Identifier, FullName: row.FullName, Role: row.Role, Status: row.Status,
+		}})
 	}
 	return result, nil
 }
@@ -371,19 +390,28 @@ func (r *Repository) CreateSubject(ctx context.Context, value *Subject) error {
 
 func (r *Repository) UpdateSubject(ctx context.Context, id string, value Subject) (Subject, error) {
 	var current Subject
-	err := r.db.WithContext(ctx).First(&current, "id = ?", id).Error
+	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if err := tx.Model(&current).Updates(map[string]any{"code": value.Code, "name": value.Name, "is_active": value.IsActive}).Error; err != nil {
+			return err
+		}
+		current.Code, current.Name, current.IsActive = value.Code, value.Name, value.IsActive
+		return tx.Exec("UPDATE courses c JOIN class_groups cg ON cg.id = c.class_group_id SET c.name = CONCAT(?, ' · ', cg.name) WHERE c.subject_id = ?", current.Name, id).Error
+	})
+	return current, err
+}
+
+func (r *Repository) FindSubject(ctx context.Context, id string) (Subject, error) {
+	var value Subject
+	err := r.db.WithContext(ctx).First(&value, "id = ?", id).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return Subject{}, ErrNotFound
 	}
-	if err != nil {
-		return Subject{}, err
-	}
-	err = r.db.WithContext(ctx).Model(&current).Updates(map[string]any{"code": value.Code, "name": value.Name}).Error
-	if err != nil {
-		return Subject{}, err
-	}
-	current.Code, current.Name = value.Code, value.Name
-	return current, nil
+	return value, err
 }
 
 func (r *Repository) DeleteSubject(ctx context.Context, id string) error {
@@ -411,7 +439,38 @@ func (r *Repository) ListSubjects(ctx context.Context) ([]Subject, error) {
 }
 
 func (r *Repository) CreateCourse(ctx context.Context, value *Course) error {
-	return r.db.WithContext(ctx).Create(value).Error
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var classGroup ClassGroup
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&classGroup, "id = ?", value.ClassGroupID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if value.AcademicYearID != "" && classGroup.AcademicYearID != value.AcademicYearID {
+			return ErrCourseClassYearMismatch
+		}
+		var year AcademicYear
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&year, "id = ?", classGroup.AcademicYearID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if year.Status != "active" {
+			return ErrAcademicYearInactive
+		}
+		var subject Subject
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&subject, "id = ?", value.SubjectID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		if !subject.IsActive {
+			return ErrSubjectInactive
+		}
+		value.AcademicYearID = classGroup.AcademicYearID
+		value.Name = canonicalCourseTitle(subject.Name, classGroup.Name)
+		return tx.Create(value).Error
+	})
 }
 
 func (r *Repository) UpdateCourse(ctx context.Context, id string, value Course) (Course, error) {
@@ -423,7 +482,7 @@ func (r *Repository) UpdateCourse(ctx context.Context, id string, value Course) 
 	if err != nil {
 		return Course{}, err
 	}
-	if err := r.db.WithContext(ctx).Model(&current).Updates(map[string]any{"name": value.Name, "status": value.Status}).Error; err != nil {
+	if err := r.db.WithContext(ctx).Model(&current).Update("status", value.Status).Error; err != nil {
 		return Course{}, err
 	}
 	return r.FindCourse(ctx, id)
@@ -466,18 +525,27 @@ func (r *Repository) FindCourse(ctx context.Context, id string) (Course, error) 
 	return value, err
 }
 
-func (r *Repository) ListCourses(ctx context.Context, principalRole, userID string, page pagination.Request, searches ...string) ([]Course, int64, error) {
+func (r *Repository) ListCourses(ctx context.Context, principalRole, userID string, page pagination.Request, filter CourseListFilter) ([]Course, int64, error) {
 	query := r.db.WithContext(ctx).Model(&Course{})
 	switch principalRole {
 	case string(users.RoleTeacher), string(users.RoleCurriculum):
 		query = query.Joins("JOIN course_teachers ct ON ct.course_id = courses.id AND ct.teacher_id = ?", userID)
 	case string(users.RoleStudent):
-		query = query.Joins("JOIN course_students cs ON cs.course_id = courses.id AND cs.student_id = ?", userID)
+		query = query.Where(CurrentStudentCourseAccessSQL("courses.id"), userID)
 	}
-	if len(searches) > 0 && strings.TrimSpace(searches[0]) != "" {
-		pattern := "%" + strings.TrimSpace(searches[0]) + "%"
+	if search := strings.TrimSpace(filter.Search); search != "" {
+		pattern := "%" + search + "%"
 		query = query.Joins("JOIN subjects s ON s.id = courses.subject_id").
 			Where("courses.name LIKE ? OR s.name LIKE ? OR s.code LIKE ?", pattern, pattern, pattern)
+	}
+	if filter.AcademicYearID != "" {
+		query = query.Where("courses.academic_year_id = ?", filter.AcademicYearID)
+	}
+	if filter.ClassGroupID != "" {
+		query = query.Where("courses.class_group_id = ?", filter.ClassGroupID)
+	}
+	if filter.Status == "active" || filter.Status == "archived" {
+		query = query.Where("courses.status = ?", filter.Status)
 	}
 	var total int64
 	if err := query.Session(&gorm.Session{}).
@@ -496,7 +564,7 @@ func (r *Repository) ReplaceTeachers(ctx context.Context, courseID string, userI
 }
 
 func (r *Repository) ReplaceStudents(ctx context.Context, courseID string, userIDs []string) error {
-	return r.replaceMembers(ctx, "course_students", "student_id", courseID, userIDs, []users.Role{users.RoleStudent})
+	return ErrStudentRosterDerived
 }
 
 func (r *Repository) UpdateTeachers(ctx context.Context, courseID string, expected, add, remove []string) error {
@@ -504,7 +572,7 @@ func (r *Repository) UpdateTeachers(ctx context.Context, courseID string, expect
 }
 
 func (r *Repository) UpdateStudents(ctx context.Context, courseID string, expected, add, remove []string) error {
-	return r.updateMembers(ctx, "course_students", "student_id", courseID, expected, add, remove, []users.Role{users.RoleStudent})
+	return ErrStudentRosterDerived
 }
 
 func (r *Repository) CourseMembers(ctx context.Context, courseID string) ([]users.User, []users.User, error) {
@@ -513,10 +581,64 @@ func (r *Repository) CourseMembers(ctx context.Context, courseID string) ([]user
 		return nil, nil, err
 	}
 	var students []users.User
-	if err := r.db.WithContext(ctx).Table("users u").Select("u.*").Joins("JOIN course_students cs ON cs.student_id = u.id").Where("cs.course_id = ?", courseID).Order("u.full_name ASC").Scan(&students).Error; err != nil {
+	if err := CurrentStudentCourseRoster(r.db.WithContext(ctx), courseID).Order("u.full_name ASC, u.id ASC").Scan(&students).Error; err != nil {
 		return nil, nil, err
 	}
 	return teachers, students, nil
+}
+
+type CourseRosterMismatch struct {
+	User   users.User
+	Reason string
+}
+
+func (r *Repository) CourseRosterTransition(ctx context.Context, courseID string) ([]users.User, []CourseRosterMismatch, error) {
+	newlyEligible := make([]users.User, 0)
+	err := CurrentStudentCourseRoster(r.db.WithContext(ctx), courseID).
+		Where("NOT EXISTS (SELECT 1 FROM course_students legacy WHERE legacy.course_id = c.id AND legacy.student_id = u.id)").
+		Order("u.full_name ASC, u.id ASC").Find(&newlyEligible).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	type legacyRow struct {
+		ID           string
+		Identifier   string
+		FullName     string
+		Role         users.Role
+		Status       users.Status
+		ClassGroupID *string
+		Reason       string
+	}
+	var rows []legacyRow
+	err = r.db.WithContext(ctx).Table("course_students legacy").
+		Select(`u.id, u.identifier, u.full_name, u.role, u.status, u.class_group_id,
+			CASE
+				WHEN c.status <> 'active' THEN 'course_inactive'
+				WHEN ay.status <> 'active' THEN 'academic_year_inactive'
+				WHEN u.status <> 'active' THEN 'account_inactive'
+				WHEN u.role <> 'student' THEN 'role_changed'
+				WHEN u.class_group_id IS NULL THEN 'no_class_placement'
+				WHEN u.class_group_id <> c.class_group_id THEN 'different_class'
+				WHEN cg.academic_year_id <> c.academic_year_id THEN 'class_year_mismatch'
+				ELSE 'not_currently_eligible'
+			END AS reason`).
+		Joins("JOIN users u ON u.id = legacy.student_id").
+		Joins("JOIN courses c ON c.id = legacy.course_id").
+		Joins("JOIN class_groups cg ON cg.id = c.class_group_id").
+		Joins("JOIN academic_years ay ON ay.id = c.academic_year_id").
+		Where("legacy.course_id = ? AND (c.status <> 'active' OR ay.status <> 'active' OR u.role <> 'student' OR u.status <> 'active' OR u.class_group_id IS NULL OR u.class_group_id <> c.class_group_id OR cg.academic_year_id <> c.academic_year_id)", courseID).
+		Order("u.full_name ASC, u.id ASC").Scan(&rows).Error
+	if err != nil {
+		return nil, nil, err
+	}
+	legacyOnly := make([]CourseRosterMismatch, 0, len(rows))
+	for _, row := range rows {
+		legacyOnly = append(legacyOnly, CourseRosterMismatch{
+			User:   users.User{ID: row.ID, Identifier: row.Identifier, FullName: row.FullName, Role: row.Role, Status: row.Status, ClassGroupID: row.ClassGroupID},
+			Reason: row.Reason,
+		})
+	}
+	return newlyEligible, legacyOnly, nil
 }
 
 func (r *Repository) replaceMembers(ctx context.Context, table, userColumn, courseID string, userIDs []string, acceptedRoles []users.Role) error {
@@ -528,7 +650,7 @@ func (r *Repository) updateMembers(ctx context.Context, table, userColumn, cours
 }
 
 func (r *Repository) changeMembers(ctx context.Context, table, userColumn, courseID string, expected, add, remove []string, compareExpected bool, acceptedRoles []users.Role) error {
-	if table != "course_teachers" && table != "course_students" {
+	if table != "course_teachers" {
 		return errors.New("unsupported course membership table")
 	}
 	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -592,22 +714,10 @@ func (r *Repository) changeMembers(ctx context.Context, table, userColumn, cours
 		if table == "course_teachers" && remaining < 1 {
 			return ErrLastTeacher
 		}
-		if table == "course_students" {
-			for _, studentID := range removeIDs {
-				hasHistory, activeExam, err := studentCourseHistory(tx, courseID, studentID)
-				if err != nil {
-					return err
-				}
-				if activeExam {
-					return ErrActiveExamParticipant
-				}
-				if hasHistory {
-					return ErrStudentHistory
-				}
-			}
-		}
-
 		if len(removeIDs) > 0 {
+			if err := tx.Table("course_schedule_plans").Where("course_id = ? AND teacher_id IN ? AND is_active = ?", courseID, removeIDs, true).Update("is_active", false).Error; err != nil {
+				return err
+			}
 			if err := tx.Exec("DELETE FROM "+table+" WHERE course_id = ? AND "+userColumn+" IN ?", courseID, removeIDs).Error; err != nil {
 				return err
 			}
@@ -621,40 +731,6 @@ func (r *Repository) changeMembers(ctx context.Context, table, userColumn, cours
 		}
 		return tx.Table(table).Create(&rows).Error
 	})
-}
-
-func studentCourseHistory(tx *gorm.DB, courseID, studentID string) (bool, bool, error) {
-	var activeParticipants int64
-	if err := tx.Table("exam_participants p").Joins("JOIN exams e ON e.id = p.exam_id").Where("e.course_id = ? AND p.student_id = ? AND e.status = ? AND e.ends_at > ?", courseID, studentID, "published", time.Now().UTC()).Count(&activeParticipants).Error; err != nil {
-		return false, false, err
-	}
-	if activeParticipants > 0 {
-		return false, true, nil
-	}
-	queries := []func(*int64) error{
-		func(count *int64) error {
-			return tx.Table("assignments a").Joins("JOIN assignment_submissions s ON s.assignment_id = a.id").Where("a.course_id = ? AND s.student_id = ?", courseID, studentID).Count(count).Error
-		},
-		func(count *int64) error {
-			return tx.Table("course_materials m").Joins("JOIN material_progress p ON p.material_id = m.id").Where("m.course_id = ? AND p.student_id = ?", courseID, studentID).Count(count).Error
-		},
-		func(count *int64) error {
-			return tx.Table("practice_quiz_attempts").Where("course_id = ? AND student_id = ?", courseID, studentID).Count(count).Error
-		},
-		func(count *int64) error {
-			return tx.Table("attempts a").Joins("JOIN exams e ON e.id = a.exam_id").Where("e.course_id = ? AND a.student_id = ?", courseID, studentID).Count(count).Error
-		},
-	}
-	for _, query := range queries {
-		var count int64
-		if err := query(&count); err != nil {
-			return false, false, err
-		}
-		if count > 0 {
-			return true, false, nil
-		}
-	}
-	return false, false, nil
 }
 
 func memberIDSet(ids []string) map[string]bool {
@@ -719,15 +795,21 @@ func (r *Repository) IsTeacherAssigned(ctx context.Context, courseID, teacherID 
 
 func (r *Repository) IsStudentEnrolled(ctx context.Context, courseID, studentID string) (bool, error) {
 	var count int64
-	err := r.db.WithContext(ctx).Table("course_students").Where("course_id = ? AND student_id = ?", courseID, studentID).Count(&count).Error
+	err := r.db.WithContext(ctx).Table("courses").Where("id = ? AND "+CurrentStudentCourseAccessSQL("courses.id"), courseID, studentID).Count(&count).Error
 	return count > 0, err
 }
 
-// LockCourseStudent coordinates activity writes with roster removal. Activity
-// repositories call this inside their write transaction before creating history.
+// LockCourseStudent rechecks derived Course access while locking the matching
+// student and academic rows. A concurrent class move or account deactivation
+// therefore serializes with an activity write without mutating legacy roster rows.
 func LockCourseStudent(tx *gorm.DB, courseID, studentID string) error {
-	var enrollment CourseStudent
-	err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("course_id = ? AND student_id = ?", courseID, studentID).Take(&enrollment).Error
+	var student struct{ ID string }
+	err := tx.Table("courses c").Select("u.id").
+		Joins("JOIN class_groups cg ON cg.id = c.class_group_id AND cg.academic_year_id = c.academic_year_id").
+		Joins("JOIN academic_years ay ON ay.id = cg.academic_year_id").
+		Joins("JOIN users u ON u.class_group_id = cg.id").
+		Where("c.id = ? AND c.status = 'active' AND ay.status = 'active' AND u.id = ? AND u.role = 'student' AND u.status = 'active'", courseID, studentID).
+		Clauses(clause.Locking{Strength: "UPDATE"}).Take(&student).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrCourseStudentNotEnrolled
 	}

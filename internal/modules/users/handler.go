@@ -31,21 +31,31 @@ func (h *Handler) RegisterRoutes(group *gin.RouterGroup) {
 }
 
 func (h *Handler) changeRole(c *gin.Context) {
+	userID, err := request.RequireID(c, "userID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
 	var body ChangeRoleRequest
 	if err := request.BindJSON(c, &body); err != nil {
 		response.FromError(c, err)
 		return
 	}
 	actor, _ := middleware.Principal(c)
-	if err := h.service.ChangeRole(c.Request.Context(), actor, c.Param("userID"), body); err != nil {
+	if err := h.service.ChangeRole(c.Request.Context(), actor, userID, body); err != nil {
 		response.FromError(c, err)
 		return
 	}
 	response.Success(c, http.StatusOK, "Role diperbarui dan sesi lama diakhiri", nil)
 }
 func (h *Handler) sessions(c *gin.Context) {
+	userID, err := request.RequireID(c, "userID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
 	actor, _ := middleware.Principal(c)
-	rows, err := h.service.Sessions(c.Request.Context(), actor, c.Param("userID"))
+	rows, err := h.service.Sessions(c.Request.Context(), actor, userID)
 	if err != nil {
 		response.FromError(c, err)
 		return
@@ -53,8 +63,13 @@ func (h *Handler) sessions(c *gin.Context) {
 	response.Success(c, http.StatusOK, "Sesi aktif berhasil dimuat", rows)
 }
 func (h *Handler) revokeSessions(c *gin.Context) {
+	userID, err := request.RequireID(c, "userID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
 	actor, _ := middleware.Principal(c)
-	if err := h.service.RevokeSessions(c.Request.Context(), actor, c.Param("userID")); err != nil {
+	if err := h.service.RevokeSessions(c.Request.Context(), actor, userID); err != nil {
 		response.FromError(c, err)
 		return
 	}

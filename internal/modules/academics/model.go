@@ -1,6 +1,9 @@
 package academics
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 type AcademicYear struct {
 	ID        string `gorm:"type:char(36);primaryKey"`
@@ -27,6 +30,7 @@ type Subject struct {
 	ID        string `gorm:"type:char(36);primaryKey"`
 	Code      string `gorm:"size:32;uniqueIndex;not null"`
 	Name      string `gorm:"size:120;uniqueIndex;not null"`
+	IsActive  bool   `gorm:"not null;default:true"`
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -36,13 +40,22 @@ type Course struct {
 	AcademicYearID string `gorm:"type:char(36);not null"`
 	ClassGroupID   string `gorm:"type:char(36);not null"`
 	SubjectID      string `gorm:"type:char(36);not null"`
-	Name           string `gorm:"size:160;not null"`
+	Name           string `gorm:"size:255;not null"`
 	Status         string `gorm:"size:20;not null"`
 	AcademicYear   AcademicYear
 	ClassGroup     ClassGroup
 	Subject        Subject
 	CreatedAt      time.Time
 	UpdatedAt      time.Time
+}
+
+func canonicalCourseTitle(subjectName, classGroupName string) string {
+	subjectName = strings.TrimSpace(subjectName)
+	classGroupName = strings.TrimSpace(classGroupName)
+	if subjectName == "" || classGroupName == "" {
+		return ""
+	}
+	return subjectName + " · " + classGroupName
 }
 
 type CourseTeacher struct {

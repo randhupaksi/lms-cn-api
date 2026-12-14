@@ -228,7 +228,12 @@ func (h *Handler) deleteSubject(c *gin.Context) {
 func (h *Handler) listCourses(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	page := pagination.FromContext(c)
-	data, total, err := h.service.ListCourses(c.Request.Context(), principal, page, c.Query("search"))
+	data, total, err := h.service.ListCourses(c.Request.Context(), principal, page, CourseListFilter{
+		Search:         c.Query("search"),
+		AcademicYearID: c.Query("academic_year_id"),
+		ClassGroupID:   c.Query("class_group_id"),
+		Status:         c.Query("status"),
+	})
 	if err != nil {
 		response.FromError(c, err)
 		return

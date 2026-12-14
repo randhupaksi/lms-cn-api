@@ -52,7 +52,9 @@ func ensureClassGroupExists(db *gorm.DB, id string) error {
 		ID string
 	}
 	err := db.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Table("class_groups").Select("id").Where("id = ?", id).Take(&classGroup).Error
+		Table("class_groups cg").Select("cg.id").
+		Joins("JOIN academic_years ay ON ay.id = cg.academic_year_id").
+		Where("cg.id = ? AND ay.status = 'active'", id).Take(&classGroup).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return ErrClassGroupNotFound
 	}
@@ -105,7 +107,7 @@ func (r *Repository) List(ctx context.Context, page pagination.Request, search, 
 	case RolePrincipal:
 		query = query.Where("role IN ?", []Role{RoleCurriculum, RoleAdmin, RoleTeacher, RoleStudent})
 	case RoleAdmin:
-		query = query.Where("role IN ?", []Role{RoleAdmin, RoleCurriculum, RoleTeacher, RoleStudent})
+		query = query.Where("role IN ?", []Role{RolePrincipal, RoleAdmin, RoleCurriculum, RoleTeacher, RoleStudent})
 	default:
 		query = query.Where("role IN ?", []Role{RoleTeacher, RoleStudent})
 	}
@@ -119,12 +121,7 @@ func (r *Repository) List(ctx context.Context, page pagination.Request, search, 
 		query = query.Where("role = ?", role)
 	}
 	if classGroupID != "" {
-		classStudents := r.db.WithContext(ctx).
-			Table("course_students cs").
-			Select("cs.student_id").
-			Joins("JOIN courses c ON c.id = cs.course_id").
-			Where("c.class_group_id = ?", classGroupID)
-		query = query.Where("id IN (?)", classStudents)
+		query = query.Where("users.class_group_id = ?", classGroupID)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -276,7 +273,7 @@ func (r *Repository) DeleteUnlinked(ctx context.Context, id string, authorize fu
 
 func (r *Repository) HasAcademicRecords(ctx context.Context, user User) (bool, error) {
 	var count int64
-	args := make([]any, 19)
+	args := make([]any, 21)
 	for index := range args {
 		args[index] = user.ID
 	}
@@ -299,7 +296,9 @@ func (r *Repository) HasAcademicRecords(ctx context.Context, user User) (bool, e
 		(SELECT COUNT(*) FROM practice_quiz_attempts WHERE student_id = ?) +
 		(SELECT COUNT(*) FROM course_announcements WHERE author_id = ?) +
 		(SELECT COUNT(*) FROM governance_requests WHERE requester_id = ?) +
-		(SELECT COUNT(*) FROM governance_requests WHERE reviewer_id = ?) AS total`, args...).Scan(&count).Error
+		(SELECT COUNT(*) FROM governance_requests WHERE reviewer_id = ?) +
+		(SELECT COUNT(*) FROM course_schedule_plans WHERE teacher_id = ?) +
+		(SELECT COUNT(*) FROM course_schedule_overrides WHERE substitute_teacher_id = ?) AS total`, args...).Scan(&count).Error
 	return count > 0, err
 }
 

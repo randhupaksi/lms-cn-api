@@ -12,8 +12,8 @@ import (
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
 
@@ -62,7 +62,7 @@ func (s *Service) CreateAcademicYear(ctx context.Context, actor authz.Principal,
 	if endsOn.Before(startsOn) {
 		return AcademicYearResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_ACADEMIC_DATES", "Tanggal akhir harus setelah tanggal mulai")
 	}
-	value := AcademicYear{ID: uuid.NewString(), Name: strings.TrimSpace(request.Name), StartsOn: startsOn, EndsOn: endsOn, Status: request.Status}
+	value := AcademicYear{ID: recordid.New(), Name: strings.TrimSpace(request.Name), StartsOn: startsOn, EndsOn: endsOn, Status: request.Status}
 	if err := s.repository.CreateAcademicYear(ctx, &value); err != nil {
 		return AcademicYearResponse{}, mapWriteError(err, "Tahun ajaran sudah tersedia")
 	}
@@ -118,7 +118,7 @@ func (s *Service) CreateClassGroup(ctx context.Context, actor authz.Principal, r
 	if err := requireAcademicManager(actor); err != nil {
 		return ClassGroupResponse{}, err
 	}
-	value := ClassGroup{ID: uuid.NewString(), AcademicYearID: request.AcademicYearID, Name: strings.TrimSpace(request.Name), GradeLevel: request.GradeLevel}
+	value := ClassGroup{ID: recordid.New(), AcademicYearID: request.AcademicYearID, Name: strings.TrimSpace(request.Name), GradeLevel: request.GradeLevel}
 	if err := s.repository.CreateClassGroup(ctx, &value); err != nil {
 		return ClassGroupResponse{}, mapWriteError(err, "Kelas sudah tersedia pada tahun ajaran ini")
 	}
@@ -184,11 +184,11 @@ func (s *Service) ClassGroupOverview(ctx context.Context, actor authz.Principal,
 }
 
 func validateHomeroomTeacherID(raw string) (string, error) {
-	parsed, err := uuid.Parse(strings.TrimSpace(raw))
+	parsed, err := recordid.Normalize(strings.TrimSpace(raw))
 	if err != nil {
 		return "", apperror.New(http.StatusUnprocessableEntity, "HOMEROOM_TEACHER_INVALID", "Pilih guru aktif yang valid untuk menjadi wali kelas")
 	}
-	return parsed.String(), nil
+	return parsed, nil
 }
 
 func mapHomeroomAssignmentError(err error) error {
@@ -261,7 +261,7 @@ func (s *Service) CreateSubject(ctx context.Context, actor authz.Principal, requ
 	if err := requireAcademicManager(actor); err != nil {
 		return SubjectResponse{}, err
 	}
-	value := Subject{ID: uuid.NewString(), Code: strings.ToUpper(strings.TrimSpace(request.Code)), Name: strings.TrimSpace(request.Name)}
+	value := Subject{ID: recordid.New(), Code: strings.ToUpper(strings.TrimSpace(request.Code)), Name: strings.TrimSpace(request.Name), IsActive: true}
 	if err := s.repository.CreateSubject(ctx, &value); err != nil {
 		return SubjectResponse{}, mapWriteError(err, "Mata pelajaran dengan kode atau nama tersebut sudah tersedia")
 	}
@@ -273,7 +273,14 @@ func (s *Service) UpdateSubject(ctx context.Context, actor authz.Principal, id s
 	if err := requireAcademicManager(actor); err != nil {
 		return SubjectResponse{}, err
 	}
-	value := Subject{Code: strings.ToUpper(strings.TrimSpace(request.Code)), Name: strings.TrimSpace(request.Name)}
+	current, err := s.repository.FindSubject(ctx, id)
+	if err != nil {
+		return SubjectResponse{}, mapMutationError(err, "Mata pelajaran dengan kode atau nama tersebut sudah tersedia")
+	}
+	value := Subject{Code: strings.ToUpper(strings.TrimSpace(request.Code)), Name: strings.TrimSpace(request.Name), IsActive: current.IsActive}
+	if request.IsActive != nil {
+		value.IsActive = *request.IsActive
+	}
 	if value.Code == "" || value.Name == "" {
 		return SubjectResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_SUBJECT", "Kode dan nama mata pelajaran wajib diisi")
 	}
@@ -315,8 +322,17 @@ func (s *Service) CreateCourse(ctx context.Context, actor authz.Principal, reque
 	if err := requireAcademicManager(actor); err != nil {
 		return CourseResponse{}, err
 	}
-	value := Course{ID: uuid.NewString(), AcademicYearID: request.AcademicYearID, ClassGroupID: request.ClassGroupID, SubjectID: request.SubjectID, Name: strings.TrimSpace(request.Name), Status: "active"}
+	value := Course{ID: recordid.New(), AcademicYearID: strings.TrimSpace(request.AcademicYearID), ClassGroupID: request.ClassGroupID, SubjectID: request.SubjectID, Status: "active"}
 	if err := s.repository.CreateCourse(ctx, &value); err != nil {
+		if errors.Is(err, ErrAcademicYearInactive) {
+			return CourseResponse{}, apperror.New(http.StatusUnprocessableEntity, "ACADEMIC_YEAR_INACTIVE", "Pilih tahun ajaran aktif untuk membuat course")
+		}
+		if errors.Is(err, ErrCourseClassYearMismatch) {
+			return CourseResponse{}, apperror.New(http.StatusUnprocessableEntity, "COURSE_CLASS_YEAR_MISMATCH", "Tahun ajaran harus mengikuti kelas yang dipilih")
+		}
+		if errors.Is(err, ErrSubjectInactive) {
+			return CourseResponse{}, apperror.New(http.StatusUnprocessableEntity, "SUBJECT_INACTIVE", "Pilih mata pelajaran yang masih aktif")
+		}
 		return CourseResponse{}, mapWriteError(err, "Course untuk konteks akademik tersebut sudah tersedia")
 	}
 	created, err := s.repository.FindCourse(ctx, value.ID)
@@ -331,11 +347,7 @@ func (s *Service) UpdateCourse(ctx context.Context, actor authz.Principal, id st
 	if err := requireAcademicManager(actor); err != nil {
 		return CourseResponse{}, err
 	}
-	name := strings.TrimSpace(request.Name)
-	if name == "" {
-		return CourseResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_COURSE", "Nama course wajib diisi")
-	}
-	updated, err := s.repository.UpdateCourse(ctx, id, Course{Name: name, Status: request.Status})
+	updated, err := s.repository.UpdateCourse(ctx, id, Course{Status: request.Status})
 	if err != nil {
 		return CourseResponse{}, mapMutationError(err, "Course untuk konteks akademik tersebut sudah tersedia")
 	}
@@ -354,8 +366,15 @@ func (s *Service) DeleteCourse(ctx context.Context, actor authz.Principal, id st
 	return nil
 }
 
-func (s *Service) ListCourses(ctx context.Context, actor authz.Principal, page pagination.Request, searches ...string) ([]CourseResponse, int64, error) {
-	values, total, err := s.repository.ListCourses(ctx, actor.Role, actor.UserID, page, searches...)
+type CourseListFilter struct {
+	Search         string
+	AcademicYearID string
+	ClassGroupID   string
+	Status         string
+}
+
+func (s *Service) ListCourses(ctx context.Context, actor authz.Principal, page pagination.Request, filter CourseListFilter) ([]CourseResponse, int64, error) {
+	values, total, err := s.repository.ListCourses(ctx, actor.Role, actor.UserID, page, filter)
 	if err != nil {
 		return nil, 0, internalReadError(err)
 	}
@@ -381,11 +400,7 @@ func (s *Service) AssignStudents(ctx context.Context, actor authz.Principal, cou
 	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleAdmin)); err != nil {
 		return err
 	}
-	if err := s.repository.ReplaceStudents(ctx, courseID, userIDs); err != nil {
-		return mapAssignmentError(err)
-	}
-	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "course.students_assigned", EntityType: "course", EntityID: courseID, Metadata: map[string]any{"count": len(userIDs)}})
-	return nil
+	return courseRosterDerivedError()
 }
 
 func (s *Service) UpdateTeachers(ctx context.Context, actor authz.Principal, courseID string, request UpdateMembersRequest) error {
@@ -406,14 +421,11 @@ func (s *Service) UpdateStudents(ctx context.Context, actor authz.Principal, cou
 	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleAdmin)); err != nil {
 		return err
 	}
-	if err := validateMemberDelta(request); err != nil {
-		return err
-	}
-	if err := s.repository.UpdateStudents(ctx, courseID, request.ExpectedUserIDs, request.AddUserIDs, request.RemoveUserIDs); err != nil {
-		return mapAssignmentError(err)
-	}
-	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "course.students_changed", EntityType: "course", EntityID: courseID, Metadata: map[string]any{"added": len(request.AddUserIDs), "removed": len(request.RemoveUserIDs)}})
-	return nil
+	return courseRosterDerivedError()
+}
+
+func courseRosterDerivedError() error {
+	return apperror.New(http.StatusConflict, "COURSE_STUDENT_ROSTER_DERIVED", "Peserta siswa mengikuti penempatan rombel pada tahun ajaran aktif. Ubah penempatan siswa melalui Pengguna.")
 }
 
 func validateMemberDelta(request UpdateMembersRequest) error {
@@ -431,12 +443,36 @@ func (s *Service) CourseMembers(ctx context.Context, actor authz.Principal, cour
 	if err != nil {
 		return CourseMembersResponse{}, internalReadError(err)
 	}
-	result := CourseMembersResponse{Teachers: make([]users.Response, len(teachers)), Students: make([]users.Response, len(students))}
+	result := CourseMembersResponse{Teachers: make([]users.Response, len(teachers)), Students: make([]users.Response, len(students)), RosterSource: "class_placement"}
 	for index, teacher := range teachers {
 		result.Teachers[index] = users.ToResponse(teacher)
 	}
 	for index, student := range students {
 		result.Students[index] = users.ToResponse(student)
+		if actor.Role == string(users.RoleAdmin) || actor.Role == string(users.RoleSuperadmin) {
+			result.Students[index].AssignedClassGroupID = student.ClassGroupID
+		}
+	}
+	if actor.Role == string(users.RoleAdmin) || actor.Role == string(users.RoleSuperadmin) {
+		newlyEligible, legacyOnly, err := s.repository.CourseRosterTransition(ctx, courseID)
+		if err != nil {
+			return CourseMembersResponse{}, internalReadError(err)
+		}
+		transition := &CourseRosterTransitionResponse{
+			NewlyEligible:              make([]users.Response, len(newlyEligible)),
+			LegacyMembersWithoutAccess: make([]CourseRosterLegacyMemberResponse, len(legacyOnly)),
+		}
+		for index, student := range newlyEligible {
+			response := users.ToResponse(student)
+			response.AssignedClassGroupID = student.ClassGroupID
+			transition.NewlyEligible[index] = response
+		}
+		for index, mismatch := range legacyOnly {
+			response := users.ToResponse(mismatch.User)
+			response.AssignedClassGroupID = mismatch.User.ClassGroupID
+			transition.LegacyMembersWithoutAccess[index] = CourseRosterLegacyMemberResponse{Student: response, Reason: mismatch.Reason}
+		}
+		result.RosterTransition = transition
 	}
 	return result, nil
 }
@@ -495,14 +531,11 @@ func mapAssignmentError(err error) error {
 	if errors.Is(err, ErrLastTeacher) {
 		return apperror.New(http.StatusConflict, "COURSE_TEACHER_REQUIRED", "Course harus tetap memiliki sedikitnya satu guru pengelola")
 	}
-	if errors.Is(err, ErrStudentHistory) {
-		return apperror.New(http.StatusConflict, "COURSE_STUDENT_HAS_HISTORY", "Siswa memiliki pengumpulan tugas, progres materi, atau attempt kuis/ujian pada course ini. Selesaikan pengelolaan histori terlebih dahulu")
-	}
-	if errors.Is(err, ErrActiveExamParticipant) {
-		return apperror.New(http.StatusConflict, "COURSE_STUDENT_ACTIVE_EXAM", "Siswa masih terdaftar pada ujian yang sedang atau akan berlangsung")
-	}
 	if errors.Is(err, ErrInvalidMemberChange) {
 		return apperror.New(http.StatusUnprocessableEntity, "COURSE_MEMBER_CHANGE_INVALID", "Daftar anggota tidak konsisten. Muat ulang lalu coba lagi")
+	}
+	if errors.Is(err, ErrStudentRosterDerived) {
+		return courseRosterDerivedError()
 	}
 	return apperror.Wrap(http.StatusInternalServerError, "ASSIGNMENT_FAILED", "Gagal menyimpan assignment", err)
 }

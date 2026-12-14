@@ -10,6 +10,7 @@ import (
 	"lms-cn-api/internal/authz"
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
+	"lms-cn-api/pkg/recordid"
 
 	"github.com/gin-gonic/gin"
 )
@@ -25,7 +26,11 @@ func TestHomeroomTeacherIDValidation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid UUID was rejected: %v", err)
 	}
-	if got != "550e8400-e29b-41d4-a716-446655440000" {
+	want, err := recordid.FromUUID("550e8400-e29b-41d4-a716-446655440000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
 		t.Fatalf("teacher ID was not normalized: %q", got)
 	}
 }

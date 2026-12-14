@@ -11,11 +11,11 @@ type CreateRequest struct {
 }
 
 type UpdateRequest struct {
-	Identifier  string `json:"identifier" binding:"omitempty"`
-	FullName    string `json:"full_name" binding:"omitempty"`
-	Role        Role   `json:"role" binding:"omitempty"`
-	NewPassword string `json:"new_password" binding:"omitempty"`
-	Status      Status `json:"status" binding:"omitempty"`
+	Identifier   string  `json:"identifier" binding:"omitempty"`
+	FullName     string  `json:"full_name" binding:"omitempty"`
+	Role         Role    `json:"role" binding:"omitempty"`
+	NewPassword  string  `json:"new_password" binding:"omitempty"`
+	Status       Status  `json:"status" binding:"omitempty"`
 	ClassGroupID *string `json:"class_group_id"`
 }
 
@@ -44,16 +44,16 @@ type StudentClassGroup struct {
 }
 
 type Response struct {
-	ID                 string              `json:"id"`
-	Identifier         string              `json:"identifier"`
-	FullName           string              `json:"full_name"`
-	Role               Role                `json:"role"`
-	Status             Status              `json:"status"`
-	MustChangePassword bool                `json:"must_change_password"`
-	ClassGroups        []StudentClassGroup `json:"class_groups,omitempty"`
-	AssignedClassGroupID *string `json:"assigned_class_group_id,omitempty"`
-	CreatedAt          time.Time           `json:"created_at"`
-	UpdatedAt          time.Time           `json:"updated_at"`
+	ID                   string              `json:"id"`
+	Identifier           string              `json:"identifier"`
+	FullName             string              `json:"full_name"`
+	Role                 Role                `json:"role"`
+	Status               Status              `json:"status"`
+	MustChangePassword   bool                `json:"must_change_password"`
+	ClassGroups          []StudentClassGroup `json:"class_groups,omitempty"`
+	AssignedClassGroupID *string             `json:"assigned_class_group_id,omitempty"`
+	CreatedAt            time.Time           `json:"created_at"`
+	UpdatedAt            time.Time           `json:"updated_at"`
 }
 
 func ToResponse(user User) Response {

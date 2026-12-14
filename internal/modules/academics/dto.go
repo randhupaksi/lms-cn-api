@@ -32,7 +32,7 @@ type UpdateClassGroupRequest struct {
 }
 
 type AssignHomeroomTeacherRequest struct {
-	TeacherID string `json:"teacher_id" binding:"required,uuid"`
+	TeacherID string `json:"teacher_id" binding:"required"`
 }
 
 type CreateSubjectRequest struct {
@@ -41,19 +41,23 @@ type CreateSubjectRequest struct {
 }
 
 type UpdateSubjectRequest struct {
-	Code string `json:"code" binding:"required,max=32"`
-	Name string `json:"name" binding:"required,max=120"`
+	Code     string `json:"code" binding:"required,max=32"`
+	Name     string `json:"name" binding:"required,max=120"`
+	IsActive *bool  `json:"is_active"`
 }
 
 type CreateCourseRequest struct {
-	AcademicYearID string `json:"academic_year_id" binding:"required"`
+	// AcademicYearID and Name remain optional for older clients. The server derives
+	// both from the selected class and subject and rejects a mismatched year.
+	AcademicYearID string `json:"academic_year_id"`
 	ClassGroupID   string `json:"class_group_id" binding:"required"`
 	SubjectID      string `json:"subject_id" binding:"required"`
-	Name           string `json:"name" binding:"required,max=160"`
+	Name           string `json:"name"`
 }
 
 type UpdateCourseRequest struct {
-	Name   string `json:"name" binding:"required,max=160"`
+	// Name is accepted for compatibility but ignored; Course names are derived.
+	Name   string `json:"name"`
 	Status string `json:"status" binding:"required,oneof=active archived"`
 }
 
@@ -68,8 +72,20 @@ type UpdateMembersRequest struct {
 }
 
 type CourseMembersResponse struct {
-	Teachers []users.Response `json:"teachers"`
-	Students []users.Response `json:"students"`
+	Teachers         []users.Response                `json:"teachers"`
+	Students         []users.Response                `json:"students"`
+	RosterSource     string                          `json:"roster_source"`
+	RosterTransition *CourseRosterTransitionResponse `json:"roster_transition,omitempty"`
+}
+
+type CourseRosterTransitionResponse struct {
+	NewlyEligible              []users.Response                   `json:"newly_eligible"`
+	LegacyMembersWithoutAccess []CourseRosterLegacyMemberResponse `json:"legacy_members_without_access"`
+}
+
+type CourseRosterLegacyMemberResponse struct {
+	Student users.Response `json:"student"`
+	Reason  string         `json:"reason"`
 }
 
 type AcademicYearResponse struct {
@@ -81,17 +97,19 @@ type AcademicYearResponse struct {
 }
 
 type ClassGroupResponse struct {
-	ID               string `json:"id"`
-	AcademicYearID   string `json:"academic_year_id"`
-	Name             string `json:"name"`
-	GradeLevel       int    `json:"grade_level"`
-	AcademicYearName string `json:"academic_year_name,omitempty"`
+	ID                 string `json:"id"`
+	AcademicYearID     string `json:"academic_year_id"`
+	Name               string `json:"name"`
+	GradeLevel         int    `json:"grade_level"`
+	AcademicYearName   string `json:"academic_year_name,omitempty"`
+	AcademicYearStatus string `json:"academic_year_status,omitempty"`
 }
 
 type SubjectResponse struct {
-	ID   string `json:"id"`
-	Code string `json:"code"`
-	Name string `json:"name"`
+	ID       string `json:"id"`
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	IsActive bool   `json:"is_active"`
 }
 
 type CourseResponse struct {
@@ -153,18 +171,27 @@ func toClassGroupResponse(value ClassGroup) ClassGroupResponse {
 	return ClassGroupResponse{
 		ID: value.ID, AcademicYearID: value.AcademicYearID, Name: value.Name,
 		GradeLevel: value.GradeLevel, AcademicYearName: value.AcademicYear.Name,
+		AcademicYearStatus: value.AcademicYear.Status,
 	}
 }
 
 func toSubjectResponse(value Subject) SubjectResponse {
-	return SubjectResponse{ID: value.ID, Code: value.Code, Name: value.Name}
+	return SubjectResponse{ID: value.ID, Code: value.Code, Name: value.Name, IsActive: value.IsActive}
 }
 
 func toCourseResponse(value Course) CourseResponse {
+	classGroup := toClassGroupResponse(value.ClassGroup)
+	if classGroup.AcademicYearStatus == "" {
+		classGroup.AcademicYearStatus = value.AcademicYear.Status
+	}
+	name := canonicalCourseTitle(value.Subject.Name, value.ClassGroup.Name)
+	if name == "" {
+		name = value.Name
+	}
 	return CourseResponse{
-		ID: value.ID, Name: value.Name, Status: value.Status,
+		ID: value.ID, Name: name, Status: value.Status,
 		AcademicYear: toAcademicYearResponse(value.AcademicYear),
-		ClassGroup:   toClassGroupResponse(value.ClassGroup), Subject: toSubjectResponse(value.Subject),
+		ClassGroup:   classGroup, Subject: toSubjectResponse(value.Subject),
 	}
 }
 

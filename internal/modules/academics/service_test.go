@@ -64,6 +64,30 @@ func TestAcademicManagerRolesRemainUnchanged(t *testing.T) {
 	}
 }
 
+func TestStudentCourseRosterCanNoLongerBeEditedManually(t *testing.T) {
+	service := NewService(nil, nil)
+	for _, role := range []string{"admin", "superadmin", "principal"} {
+		t.Run(role, func(t *testing.T) {
+			actor := authz.Principal{UserID: "synthetic-actor", Role: role}
+			for name, err := range map[string]error{
+				"replace": service.AssignStudents(context.Background(), actor, "synthetic-course", []string{"synthetic-student"}),
+				"delta":   service.UpdateStudents(context.Background(), actor, "synthetic-course", UpdateMembersRequest{}),
+			} {
+				appErr, ok := apperror.As(err)
+				if !ok || appErr.Status != 409 || appErr.Code != "COURSE_STUDENT_ROSTER_DERIVED" {
+					t.Errorf("%s should explain that the roster follows class placement, got %#v", name, err)
+				}
+			}
+		})
+	}
+	for _, role := range []string{"teacher", "student", "curriculum"} {
+		actor := authz.Principal{UserID: "synthetic-actor", Role: role}
+		if err := service.AssignStudents(context.Background(), actor, "synthetic-course", nil); err == nil {
+			t.Errorf("role %q unexpectedly gained access to the legacy student roster endpoint", role)
+		}
+	}
+}
+
 func TestSyntheticDependencyCountsBlockUnsafeDeletes(t *testing.T) {
 	for _, test := range []struct {
 		name    string
@@ -84,7 +108,7 @@ func TestSyntheticDependencyCountsBlockUnsafeDeletes(t *testing.T) {
 }
 
 func TestCourseDeleteGuardCoversAcademicDependents(t *testing.T) {
-	expected := []string{"course_teachers", "course_students", "questions", "exams", "course_materials", "assignments", "practice_quizzes", "course_announcements"}
+	expected := []string{"course_teachers", "course_students", "questions", "exams", "course_materials", "assignments", "practice_quizzes", "course_announcements", "course_schedule_plans"}
 	actual := make([]string, 0, len(courseDependencyTables))
 	for _, dependency := range courseDependencyTables {
 		actual = append(actual, dependency.table)
@@ -103,5 +127,20 @@ func TestCourseDeleteBlockHasActionableMessage(t *testing.T) {
 	}
 	if !strings.Contains(appErr.Message, "Arsipkan") || !strings.Contains(appErr.Message, "riwayat") {
 		t.Fatalf("expected an actionable message that protects history, got %q", appErr.Message)
+	}
+}
+
+func TestCourseTitleUsesRelatedSubjectAndClass(t *testing.T) {
+	course := Course{
+		Name:       "legacy manual title",
+		Subject:    Subject{Name: "Matematika"},
+		ClassGroup: ClassGroup{Name: "XI PPLG 1"},
+	}
+	response := toCourseResponse(course)
+	if want := "Matematika · XI PPLG 1"; response.Name != want {
+		t.Fatalf("Course response name = %q, want %q", response.Name, want)
+	}
+	if got := canonicalCourseTitle(" Matematika ", " XI PPLG 1 "); got != "Matematika · XI PPLG 1" {
+		t.Fatalf("canonical title = %q", got)
 	}
 }

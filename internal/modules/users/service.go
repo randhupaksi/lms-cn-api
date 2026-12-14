@@ -11,8 +11,8 @@ import (
 	"lms-cn-api/internal/modules/audit"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
-	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
@@ -44,7 +44,7 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 		return Response{}, apperror.Wrap(http.StatusInternalServerError, "PASSWORD_HASH_FAILED", "Gagal menyiapkan credential", err)
 	}
 	user := User{
-		ID: uuid.NewString(), Identifier: normalizeIdentifier(request.Identifier),
+		ID: recordid.New(), Identifier: normalizeIdentifier(request.Identifier),
 		FullName: strings.TrimSpace(request.FullName), Role: request.Role,
 		Status: StatusActive, PasswordHash: string(hash), MustChangePassword: true,
 	}
@@ -57,7 +57,7 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 	}
 	if err := s.repository.CreateAudited(ctx, &user, audit.Record{ActorID: actor.UserID, Action: "user.created", EntityType: "user", EntityID: user.ID, Metadata: metadata}); err != nil {
 		if errors.Is(err, ErrClassGroupNotFound) {
-			return Response{}, invalidClassGroupAssignment("Kelas yang dipilih tidak ditemukan.")
+			return Response{}, invalidClassGroupAssignment("Pilih rombel yang berada dalam tahun ajaran aktif.")
 		}
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
 			return Response{}, apperror.New(http.StatusConflict, "IDENTIFIER_EXISTS", "Identifier sudah digunakan")
@@ -68,8 +68,8 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 }
 
 func requireCreateRole(actor authz.Principal, role Role) error {
-	if role == RolePrincipal && actor.Role != string(RoleSuperadmin) {
-		return apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Hanya superadmin dapat membuat akun kepala sekolah")
+	if role == RolePrincipal && actor.Role != string(RoleSuperadmin) && actor.Role != string(RoleAdmin) {
+		return apperror.New(http.StatusForbidden, "ROLE_ASSIGNMENT_DENIED", "Aktor ini tidak dapat membuat akun kepala sekolah")
 	}
 
 	if role == RoleCurriculum && actor.Role != string(RoleSuperadmin) && actor.Role != string(RolePrincipal) && actor.Role != string(RoleAdmin) {
@@ -92,7 +92,7 @@ func (s *Service) List(ctx context.Context, actor authz.Principal, page paginati
 		return nil, 0, apperror.New(http.StatusForbidden, "ROLE_ACCESS_DENIED", "Kepala sekolah hanya dapat melihat akun operasional sekolah")
 	}
 	if actor.Role == string(RoleAdmin) && role != "" && !isAdminManagedRole(Role(role)) {
-		return nil, 0, apperror.New(http.StatusForbidden, "ROLE_ACCESS_DENIED", "Administrator hanya dapat melihat akun guru, siswa, admin, dan kurikulum")
+		return nil, 0, apperror.New(http.StatusForbidden, "ROLE_ACCESS_DENIED", "Administrator hanya dapat melihat akun kepala sekolah, guru, siswa, admin, dan kurikulum")
 	}
 	if err := validateUserClassFilter(role, classGroupID); err != nil {
 		return nil, 0, err
@@ -223,12 +223,14 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 				if user.Role != RoleStudent {
 					return invalidClassGroupAssignment("Penetapan kelas hanya berlaku untuk akun siswa.")
 				}
-				exists, err := repo.ClassGroupExists(ctx, classGroupID)
-				if err != nil {
-					return err
-				}
-				if !exists {
-					return invalidClassGroupAssignment("Kelas yang dipilih tidak ditemukan.")
+				if classGroupID != previousClassGroupID {
+					exists, err := repo.ClassGroupExists(ctx, classGroupID)
+					if err != nil {
+						return err
+					}
+					if !exists {
+						return invalidClassGroupAssignment("Pilih rombel yang berada dalam tahun ajaran aktif.")
+					}
 				}
 				user.ClassGroupID = &classGroupID
 			} else {
@@ -270,6 +272,9 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 			return Response{}, apperror.WithFields(http.StatusConflict, "IDENTIFIER_EXISTS", "Username sudah digunakan.", map[string][]string{
 				"identifier": {"Username ini sudah digunakan."},
 			})
+		}
+		if errors.Is(err, ErrClassGroupNotFound) {
+			return Response{}, invalidClassGroupAssignment("Pilih rombel yang berada dalam tahun ajaran aktif.")
 		}
 		return Response{}, mutationError(err)
 	}
@@ -315,7 +320,7 @@ func validateUpdateRequest(actorRole string, request UpdateRequest) error {
 		}
 		classGroupID := strings.TrimSpace(*request.ClassGroupID)
 		if classGroupID != "" {
-			if _, err := uuid.Parse(classGroupID); err != nil {
+			if _, err := recordid.Normalize(classGroupID); err != nil {
 				fields["class_group_id"] = append(fields["class_group_id"], "Kelas yang dipilih tidak valid.")
 			}
 			if request.Role != "" && request.Role != RoleStudent {
@@ -345,10 +350,11 @@ func validateClassAssignment(actorRole string, targetRole Role, rawClassGroupID 
 	if targetRole != RoleStudent {
 		return "", invalidClassGroupAssignment("Penetapan kelas hanya dapat diberikan kepada akun siswa.")
 	}
-	if _, err := uuid.Parse(classGroupID); err != nil {
+	compactClassGroupID, err := recordid.Normalize(classGroupID)
+	if err != nil {
 		return "", invalidClassGroupAssignment("Kelas yang dipilih tidak valid.")
 	}
-	return classGroupID, nil
+	return compactClassGroupID, nil
 }
 
 func invalidClassGroupAssignment(message string) error {
@@ -358,7 +364,7 @@ func invalidClassGroupAssignment(message string) error {
 }
 
 func isAdminManagedRole(role Role) bool {
-	return isManagedRole(role) || role == RoleAdmin || role == RoleCurriculum
+	return isManagedRole(role) || role == RoleAdmin || role == RoleCurriculum || role == RolePrincipal
 }
 
 func directoryRoleAllowed(actorRole string, role Role) bool {
@@ -377,7 +383,7 @@ func requireManagedAccount(role Role) error {
 
 func requireAdminManagedAccount(role Role) error {
 	if !isAdminManagedRole(role) {
-		return apperror.New(http.StatusForbidden, "ADMIN_MANAGED_ACCOUNT_EDIT_DENIED", "Direktori admin hanya dapat mengubah kata sandi atau role akun guru, siswa, admin, dan kurikulum.")
+		return apperror.New(http.StatusForbidden, "ADMIN_MANAGED_ACCOUNT_EDIT_DENIED", "Direktori admin hanya dapat mengubah akun kepala sekolah, guru, siswa, admin, dan kurikulum.")
 	}
 	return nil
 }
