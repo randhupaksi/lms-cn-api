@@ -104,15 +104,7 @@ func Apply(file *excelize.File, sheet string, columnCount, lastRow int, widths [
 	}
 	body, err := file.NewStyle(&excelize.Style{
 		Font:      &excelize.Font{Family: "Calibri", Size: 11, Color: "18352B"},
-		Alignment: &excelize.Alignment{Vertical: "top", WrapText: true},
-		Border:    []excelize.Border{{Type: "bottom", Color: "D5E4DC", Style: 1}},
-	})
-	if err != nil {
-		return err
-	}
-	alt, err := file.NewStyle(&excelize.Style{
-		Font:      &excelize.Font{Family: "Calibri", Size: 11, Color: "18352B"},
-		Fill:      excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"F2F7F3"}},
+		Fill:      excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"FFFFFF"}},
 		Alignment: &excelize.Alignment{Vertical: "top", WrapText: true},
 		Border:    []excelize.Border{{Type: "bottom", Color: "D5E4DC", Style: 1}},
 	})
@@ -130,15 +122,7 @@ func Apply(file *excelize.File, sheet string, columnCount, lastRow int, widths [
 	}
 	tableBody, err := file.NewStyle(&excelize.Style{
 		Font:      &excelize.Font{Family: "Calibri", Size: 11, Color: "18352B"},
-		Alignment: &excelize.Alignment{Horizontal: "center", Vertical: "center", WrapText: true},
-		Border:    []excelize.Border{{Type: "bottom", Color: "D5E4DC", Style: 1}},
-	})
-	if err != nil {
-		return err
-	}
-	tableAlt, err := file.NewStyle(&excelize.Style{
-		Font:      &excelize.Font{Family: "Calibri", Size: 11, Color: "18352B"},
-		Fill:      excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"F2F7F3"}},
+		Fill:      excelize.Fill{Type: "pattern", Pattern: 1, Color: []string{"FFFFFF"}},
 		Alignment: &excelize.Alignment{Horizontal: "center", Vertical: "center", WrapText: true},
 		Border:    []excelize.Border{{Type: "bottom", Color: "D5E4DC", Style: 1}},
 	})
@@ -166,11 +150,7 @@ func Apply(file *excelize.File, sheet string, columnCount, lastRow int, widths [
 			return err
 		}
 		for row := 4; row <= 11; row++ {
-			style := body
-			if row%2 == 0 {
-				style = alt
-			}
-			if err := file.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("B%d", row), style); err != nil {
+			if err := file.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("B%d", row), body); err != nil {
 				return err
 			}
 			if err := file.SetRowHeight(sheet, row, 36); err != nil {
@@ -201,11 +181,7 @@ func Apply(file *excelize.File, sheet string, columnCount, lastRow int, widths [
 		return err
 	}
 	for row := 4; row <= lastRow; row++ {
-		style := tableBody
-		if row%2 == 0 {
-			style = tableAlt
-		}
-		if err := file.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("%s%d", lastCol, row), style); err != nil {
+		if err := file.SetCellStyle(sheet, fmt.Sprintf("A%d", row), fmt.Sprintf("%s%d", lastCol, row), tableBody); err != nil {
 			return err
 		}
 		height, err := wrappedRowHeight(file, sheet, row, columnCount, widths)

@@ -170,34 +170,54 @@ func assertUserTableLayout(t *testing.T, file *excelize.File, sheet, lastColumn 
 
 func TestUserWorkbookTemplateRoleDropdownMatchesScope(t *testing.T) {
 	for _, test := range []struct {
-		scope UserWorkbookScope
-		roles []string
+		name      string
+		actorRole Role
+		scope     UserWorkbookScope
+		roles     []string
+		forbidden []string
 	}{
-		{scope: UserWorkbookManaged, roles: []string{"Guru", "Siswa"}},
-		{scope: UserWorkbookAll, roles: []string{"Kepala Sekolah", "Guru Kurikulum", "Admin", "Guru", "Siswa"}},
+		{name: "admin managed roles", actorRole: RoleAdmin, scope: UserWorkbookManaged, roles: []string{"Guru Kurikulum", "Admin", "Guru", "Siswa"}, forbidden: []string{"Kepala Sekolah", "Superadmin"}},
+		{name: "superadmin managed roles", actorRole: RoleSuperadmin, scope: UserWorkbookManaged, roles: []string{"Guru", "Siswa"}, forbidden: []string{"Kepala Sekolah", "Guru Kurikulum", "Admin", "Superadmin"}},
+		{name: "superadmin all roles", actorRole: RoleSuperadmin, scope: UserWorkbookAll, roles: []string{"Kepala Sekolah", "Guru Kurikulum", "Admin", "Guru", "Siswa"}, forbidden: []string{"Superadmin"}},
 	} {
-		data, err := userWorkbookTemplate(test.scope)
-		if err != nil {
-			t.Fatalf("create %s template: %v", test.scope, err)
-		}
-		assertNoWorkbookAutoFilters(t, data)
-		file := openSyntheticWorkbook(t, data)
-		validations, err := file.GetDataValidations("Pengguna")
-		if err != nil {
-			t.Fatalf("read %s role validation: %v", test.scope, err)
-		}
-		if len(validations) != 1 || validations[0].Sqref != "C4:C203" || validations[0].Type != "list" {
-			t.Fatalf("unexpected %s role validation: %#v", test.scope, validations)
-		}
-		formula := strings.ToLower(validations[0].Formula1)
-		for _, role := range test.roles {
-			if !strings.Contains(formula, strings.ToLower(role)) {
-				t.Errorf("%s dropdown is missing role %q: %q", test.scope, role, validations[0].Formula1)
+		t.Run(test.name, func(t *testing.T) {
+			data, err := NewService(nil).UserWorkbookTemplate(authz.Principal{Role: string(test.actorRole)}, test.scope)
+			if err != nil {
+				t.Fatalf("create %s template: %v", test.scope, err)
 			}
-		}
-		if err := file.Close(); err != nil {
-			t.Fatal(err)
-		}
+			assertNoWorkbookAutoFilters(t, data)
+			file := openSyntheticWorkbook(t, data)
+			validations, err := file.GetDataValidations("Pengguna")
+			if err != nil {
+				t.Fatalf("read %s role validation: %v", test.scope, err)
+			}
+			if len(validations) != 1 || validations[0].Sqref != "C4:C203" || validations[0].Type != "list" {
+				t.Fatalf("unexpected %s role validation: %#v", test.scope, validations)
+			}
+			formula := strings.ToLower(validations[0].Formula1)
+			for _, role := range test.roles {
+				if !strings.Contains(formula, strings.ToLower(role)) {
+					t.Errorf("%s dropdown is missing role %q: %q", test.scope, role, validations[0].Formula1)
+				}
+			}
+			for _, role := range test.forbidden {
+				if strings.Contains(formula, strings.ToLower(role)) {
+					t.Errorf("%s dropdown must not contain role %q: %q", test.scope, role, validations[0].Formula1)
+				}
+			}
+			guide, err := file.GetCellValue("Panduan", "B8")
+			if err != nil {
+				t.Fatalf("read %s role guidance: %v", test.scope, err)
+			}
+			for _, role := range test.roles {
+				if !strings.Contains(strings.ToLower(guide), strings.ToLower(role)) {
+					t.Errorf("%s guide is missing role %q: %q", test.scope, role, guide)
+				}
+			}
+			if err := file.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -209,7 +229,7 @@ func TestUserWorkbookReportsTypedDuplicateAndForbiddenRoleRows(t *testing.T) {
 	file := openSyntheticWorkbook(t, template)
 	for cell, value := range map[string]any{
 		"A4": "Guru Pertama Sintetis", "B4": "synthetic.duplicate", "C4": "teacher", "D4": "Synthetic-password-2026",
-		"A5": "Akun Istimewa Sintetis", "B5": 20261234, "C5": "admin", "D5": "Synthetic-password-2026",
+		"A5": "Akun Istimewa Sintetis", "B5": 20261234, "C5": "principal", "D5": "Synthetic-password-2026",
 		"A6": "Guru Duplikat Sintetis", "B6": "SYNTHETIC.DUPLICATE", "C6": "teacher", "D6": "Synthetic-password-2026",
 	} {
 		if err := file.SetCellValue("Pengguna", cell, value); err != nil {
@@ -252,14 +272,32 @@ func TestUserWorkbookReportsTypedDuplicateAndForbiddenRoleRows(t *testing.T) {
 func TestUserWorkbookScopeDoesNotExpandRoleAssignment(t *testing.T) {
 	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
 	superadmin := authz.Principal{UserID: "synthetic-superadmin", Role: string(RoleSuperadmin)}
-	if !workbookRoleAllowed(admin, UserWorkbookManaged, RoleTeacher) || !workbookRoleAllowed(admin, UserWorkbookManaged, RoleStudent) {
-		t.Fatal("admin managed scope should allow teacher and student accounts")
+	for _, role := range []Role{RoleTeacher, RoleStudent, RoleAdmin, RoleCurriculum} {
+		if !workbookRoleAllowed(admin, UserWorkbookManaged, role) {
+			t.Errorf("admin managed scope should allow %s accounts", role)
+		}
 	}
-	if workbookRoleAllowed(admin, UserWorkbookManaged, RoleAdmin) || workbookRoleAllowed(admin, UserWorkbookAll, RoleTeacher) {
-		t.Fatal("admin import scope expanded beyond teacher and student accounts")
+	if workbookRoleAllowed(admin, UserWorkbookManaged, RolePrincipal) || workbookRoleAllowed(admin, UserWorkbookAll, RoleTeacher) {
+		t.Fatal("admin import scope must not include principal or all-scope roles")
+	}
+	if workbookRoleAllowed(superadmin, UserWorkbookManaged, RoleAdmin) {
+		t.Fatal("superadmin managed scope should remain limited to teacher and student accounts")
 	}
 	if !workbookRoleAllowed(superadmin, UserWorkbookAll, RolePrincipal) || workbookRoleAllowed(superadmin, UserWorkbookAll, RoleSuperadmin) {
 		t.Fatal("superadmin workbook should follow existing create-role boundaries")
+	}
+}
+
+func TestAdminManagedWorkbookAcceptsAdminAndCurriculumRoles(t *testing.T) {
+	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	rows := []userImportRow{
+		{row: 4, fullName: "Admin Sintetis", identifier: "synthetic.admin", roleValue: "admin", temporaryPass: "Synthetic-password-2026"},
+		{row: 5, fullName: "Kurikulum Sintetis", identifier: "synthetic.curriculum", roleValue: "guru kurikulum", temporaryPass: "Synthetic-password-2026"},
+	}
+
+	preview := validateUserImportRows(admin, UserWorkbookManaged, rows, map[string]struct{}{})
+	if !preview.Valid || preview.ValidRows != 2 {
+		t.Fatalf("admin and curriculum should be valid in an admin-managed import: %#v", preview)
 	}
 }
 

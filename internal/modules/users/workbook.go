@@ -14,8 +14,8 @@ import (
 	"lms-cn-api/internal/authz"
 	"lms-cn-api/internal/xlsxstyle"
 	"lms-cn-api/pkg/apperror"
+	"lms-cn-api/pkg/recordid"
 
-	"github.com/google/uuid"
 	"github.com/xuri/excelize/v2"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -103,7 +103,7 @@ func (s *Service) UserWorkbookTemplate(actor authz.Principal, scope UserWorkbook
 	if err := authorizeUserWorkbook(actor, scope); err != nil {
 		return nil, err
 	}
-	return userWorkbookTemplate(scope)
+	return userWorkbookTemplateForActor(scope, actor.Role)
 }
 
 func (s *Service) PreviewUserWorkbook(ctx context.Context, actor authz.Principal, scope UserWorkbookScope, data []byte) (UserImportPreview, error) {
@@ -132,7 +132,7 @@ func (s *Service) ImportUserWorkbook(ctx context.Context, actor authz.Principal,
 		records = append(records, userImportRecord{
 			row: row.row,
 			user: User{
-				ID: uuid.NewString(), Identifier: row.identifier, FullName: row.fullName,
+				ID: recordid.New(), Identifier: row.identifier, FullName: row.fullName,
 				Role: role, Status: StatusActive, PasswordHash: string(hash), MustChangePassword: true,
 			},
 		})
@@ -309,16 +309,9 @@ func validUserExportRole(actorRole string, scope UserWorkbookScope, role string)
 }
 
 func workbookRoleAllowed(actor authz.Principal, scope UserWorkbookScope, role Role) bool {
-	if scope == UserWorkbookManaged {
-		if actor.Role != string(RoleAdmin) && actor.Role != string(RoleSuperadmin) {
-			return false
-		}
-		return isManagedRole(role) && requireCreateRole(actor, role) == nil
-	}
-	if scope == UserWorkbookAll {
-		return actor.Role == string(RoleSuperadmin) && role != RoleSuperadmin && requireCreateRole(actor, role) == nil
-	}
-	return false
+	return authorizeUserWorkbook(actor, scope) == nil &&
+		validUserExportRole(actor.Role, scope, string(role)) &&
+		requireCreateRole(actor, role) == nil
 }
 
 func parseUserWorkbook(data []byte) ([]userImportRow, error) {
@@ -410,21 +403,22 @@ func parseUserWorkbook(data []byte) ([]userImportRow, error) {
 }
 
 func userWorkbookTemplate(scope UserWorkbookScope) ([]byte, error) {
+	return userWorkbookTemplateForActor(scope, string(RoleSuperadmin))
+}
+
+func userWorkbookTemplateForActor(scope UserWorkbookScope, actorRole string) ([]byte, error) {
 	file := excelize.NewFile()
 	defer file.Close()
 	if err := file.SetSheetName("Sheet1", "Panduan"); err != nil {
 		return nil, err
 	}
-	if err := writeUserWorkbookGuide(file, scope); err != nil {
+	roles := userWorkbookRoles(scope, actorRole)
+	if err := writeUserWorkbookGuide(file, scope, roles); err != nil {
 		return nil, err
 	}
 	note := "Impor menambahkan akun baru. Password sementara tidak ditampilkan pada preview atau ringkasan, dan pengguna wajib menggantinya saat login pertama."
 	if err := xlsxstyle.WriteTableSheet(file, "Pengguna", note, userImportHeaders, nil, []float64{34, 32, 22, 36}, maxUserWorkbookRows); err != nil {
 		return nil, err
-	}
-	roles := []string{"Guru", "Siswa"}
-	if scope == UserWorkbookAll {
-		roles = []string{"Kepala Sekolah", "Guru Kurikulum", "Admin", "Guru", "Siswa"}
 	}
 	roleValidation := excelize.NewDataValidation(true)
 	roleValidation.Sqref = fmt.Sprintf("C4:C%d", maxUserWorkbookRows+3)
@@ -484,10 +478,10 @@ func userExportWorkbook(rows []UserWorkbookExportRow) ([]byte, error) {
 	return buffer.Bytes(), nil
 }
 
-func writeUserWorkbookGuide(file *excelize.File, scope UserWorkbookScope) error {
-	roles := "Guru atau Siswa"
+func writeUserWorkbookGuide(file *excelize.File, scope UserWorkbookScope, roles []string) error {
+	roleGuidance := "Gunakan nilai role yang diizinkan: " + formatUserWorkbookRoleChoices(roles) + "."
 	if scope == UserWorkbookAll {
-		roles = "Kepala Sekolah, Guru Kurikulum, Admin, Guru, atau Siswa. Peran superadmin tidak dapat dibuat melalui impor."
+		roleGuidance += " Peran superadmin tidak dapat dibuat melalui impor."
 	}
 	rows := [][]any{
 		{"CITRA NEGARA LMS · PENGELOLAAN PENGGUNA"},
@@ -497,7 +491,7 @@ func writeUserWorkbookGuide(file *excelize.File, scope UserWorkbookScope) error 
 		{"Baris data", "Satu baris untuk satu akun. Baris data dimulai pada baris 4; baris kosong diabaikan."},
 		{"Nama lengkap", "Wajib berisi 2–160 karakter."},
 		{"Username", "Wajib berupa teks 3–64 karakter dan harus unik. Nol di depan harus disimpan sebagai teks."},
-		{"Peran", "Gunakan nilai role yang diizinkan: " + roles},
+		{"Peran", roleGuidance},
 		{"Password sementara", "Wajib berisi 8–72 byte untuk akun baru. Password tidak tampil pada preview, ringkasan, atau ekspor; pengguna wajib menggantinya setelah login pertama."},
 		{"Validasi", "Seluruh workbook ditolak tanpa menyimpan akun apa pun jika ada satu baris tidak valid atau username duplikat."},
 		{"Privasi", "Jangan menyimpan workbook berisi password sementara pada lokasi bersama atau mencetak kredensial."},
@@ -509,6 +503,29 @@ func writeUserWorkbookGuide(file *excelize.File, scope UserWorkbookScope) error 
 		}
 	}
 	return xlsxstyle.Apply(file, "Panduan", 2, 11, []float64{22, 108})
+}
+
+func userWorkbookRoles(scope UserWorkbookScope, actorRole string) []string {
+	if scope == UserWorkbookAll {
+		return []string{"Kepala Sekolah", "Guru Kurikulum", "Admin", "Guru", "Siswa"}
+	}
+	if scope == UserWorkbookManaged && actorRole == string(RoleAdmin) {
+		return []string{"Guru Kurikulum", "Admin", "Guru", "Siswa"}
+	}
+	return []string{"Guru", "Siswa"}
+}
+
+func formatUserWorkbookRoleChoices(roles []string) string {
+	if len(roles) == 0 {
+		return ""
+	}
+	if len(roles) == 1 {
+		return roles[0]
+	}
+	if len(roles) == 2 {
+		return roles[0] + " atau " + roles[1]
+	}
+	return strings.Join(roles[:len(roles)-1], ", ") + ", atau " + roles[len(roles)-1]
 }
 
 func userImportValidationError(rowErrors []UserImportRowError) error {
