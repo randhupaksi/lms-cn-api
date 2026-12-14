@@ -70,6 +70,7 @@ endpoints and the service for their authorization rules.
 |---|---|---|
 | Authentication and users | `/auth`, `/users` | Login/session lifecycle, account administration, credential and session actions |
 | Academics | `/academic-years`, `/class-groups`, `/subjects`, `/courses` | School structure, courses, membership and assignment boundaries |
+| Teaching schedules | `/schedules`, `/teacher/schedule` | Effective weekly course slots, date-specific changes, and school holidays; rules are in [Teaching Schedules](TEACHING_SCHEDULES.md) |
 | Questions and exams | `/questions`, `/exams` | Authoring, publication, exam setup and snapshots |
 | Attempts | `/student/exams`, `/student/attempts` | Student eligibility, time, answer persistence, submission and expiry |
 | Results | `/results`, `/student/results` | Staff grading/review, publication, student visibility and exports |
@@ -78,7 +79,7 @@ endpoints and the service for their authorization rules.
 | Daily learning | `/learning`, `/learning/workbooks` | Announcements, calendar events, and course-scoped XLSX import/export |
 | Monitoring and audit | `/monitoring`, `/audit-logs` | Course-scoped live exam status and administrative event review |
 | Analytics | `/analytics` | Dashboard aggregates and bounded insight series |
-| Governance | `/governance` | Schedule coordination, readiness, school settings, quality and reports |
+| Governance | `/governance` | Exam readiness, school settings, quality and reports |
 
 `internal/router/router.go` composes these groups. Student attempt routes are
 mounted below `/student`; results expose separate staff and student groups.

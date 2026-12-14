@@ -21,6 +21,7 @@ artifact is not currently checked in.
 | Authentication | `/auth/login`, `/auth/refresh`, `/auth/me`, `/auth/logout`, `/auth/change-password` | `internal/modules/auth/handler.go` |
 | User access | `/users` | `internal/modules/users/handler.go` |
 | Academic structure | `/academic-years`, `/class-groups`, `/subjects`, `/courses`, `/teacher/homeroom` | `internal/modules/academics/handler.go` |
+| Teaching schedules | `/schedules`, `/teacher/schedule` | `internal/modules/schedules/handler.go`; see [teaching schedule rules](TEACHING_SCHEDULES.md) |
 | Questions and exams | `/questions`, `/exams` | `internal/modules/questions/handler.go`, `internal/modules/exams/handler.go` |
 | Student attempts | `/student/exams`, `/student/attempts` | `internal/modules/attempts/handler.go` |
 | Results and grading | `/results`, `/student/results` | `internal/modules/results/handler.go`; grading rules are in `internal/modules/grading/` |
@@ -60,6 +61,12 @@ code. They should not treat the human-readable message as a protocol value.
 Handlers translate known application errors through `pkg/apperror`. Unknown
 errors return a generic `INTERNAL_ERROR` response. Keep technical details in
 protected server-side diagnostics, not in the response.
+
+For student responses from `GET /practice-quizzes`, `has_open_attempt` marks
+that the student already has an unfinished server-side attempt for that quiz.
+The client uses this flag to offer resume access when the attempt limit has
+otherwise been reached; the start endpoint remains the authority that returns
+the same open attempt or rejects an exhausted quiz.
 
 ### Paginated lists
 
@@ -104,16 +111,19 @@ JSON field name.
 Admin and superadmin may also send `class_group_id` when the target account is
 a student. Provide an existing class-group ID to place or move the student, or
 an empty string to clear the current placement. The response exposes this value
-as `assigned_class_group_id` to those actors. This is the student's single
-current administrative placement; the update does not change course members,
-course access, or learning history and does not create placement history.
+as `assigned_class_group_id` to those actors. The class must belong to an
+active academic year; a student may be unplaced by sending an empty string.
+This is the student's single current administrative placement. It controls
+future access to active Courses attached to the same class and academic year.
+Moving or clearing a placement never deletes legacy Course membership rows,
+learning progress, submissions, grades, or attempts. Published exam audiences
+remain the snapshot selected when the exam was released.
 
-`GET /users?role=student&include_class_groups=true` returns a `class_groups`
-array derived from the student's existing course enrollments and each course's
-class group. A student may have more than one recorded class or none.
-The legacy query parameter `class_group_id` filters this list to students
-enrolled in at least one course for that class; it does not filter the direct
-administrative placement. It is only valid with `role=student`, and the
+`GET /users?role=student&include_class_groups=true` may also return a legacy
+`class_groups` list derived from historical Course membership. That list is
+informational compatibility data; it is not the current placement and does not
+grant access. The `class_group_id` filter uses the direct
+`users.class_group_id` placement. It is only valid with `role=student`, and the
 endpoint's existing actor-role restrictions still apply.
 
 An omitted or empty `new_password` leaves the stored password unchanged. A
@@ -183,35 +193,95 @@ The overview `data` has this shape (inside the normal JSON envelope):
 ```
 
 The top-level `students` list is based on direct administrative placement in
-`users.class_group_id`. Each course's `teachers` and `students` lists come from
-that course's membership records and remain independent of administrative
-placement. A Walas assignment does not grant course, content, examination, or
-grade access and does not add or remove course members. Changing a student's
-administrative class likewise does not change course membership. Disabling or
-changing the role of an assigned teacher does not create history or another
-assignment state; the teacher self view requires an active teacher account, and
-an academic manager can replace or remove the assignment. A class group with a
-Walas assignment must be explicitly unassigned before the class group or its
-assigned teacher account can be deleted.
+`users.class_group_id`. Each Course's `teachers` list remains explicitly
+assigned. Its `students` list contains active student accounts placed in the
+Course's class, when that class belongs to the same active academic year.
+Historical `course_students` rows are retained for compatibility and history,
+but do not grant current access. A Walas assignment does not grant Course,
+content, examination, or grade access. Disabling or changing the role of an
+assigned teacher does not create history or another assignment state; the
+teacher self view requires an active teacher account, and an academic manager
+can replace or remove the assignment. A class group with a Walas assignment
+must be explicitly unassigned before the class group or its assigned teacher
+account can be deleted.
+
+## Course titles
+
+`Course.name` remains the response field and a denormalized compatibility
+column because existing list, schedule, learning, assessment, results, and
+analytics queries read it directly. The server sets it to
+`<subject name> · <class name>` on creation and updates it in the same
+transaction as subject or class renames. API responses derive the title from
+the related records as a consistency safeguard.
+
+`POST /courses` requires `class_group_id` and `subject_id`; `academic_year_id`
+and `name` are optional legacy inputs. The year is taken from the selected
+class, and a supplied year that does not match is rejected. Inactive subjects
+and inactive academic years cannot be selected for a new Course. The existing
+unique key on academic year, class, and subject remains the duplicate guard.
+`PUT /courses/:courseID` changes status only; a legacy `name` field is accepted
+but ignored. Course IDs, relations, roster, and linked learning or assessment
+records do not change when the title changes.
+
+`GET /courses` accepts optional `search`, `academic_year_id`,
+`class_group_id`, and `status` query parameters alongside pagination. The
+academic and class filters are applied before pagination; `status` supports
+`active` and `archived`. Role-based Course visibility remains in force when
+filters are combined.
+
+Migration `000017_derived_course_titles` saves current labels for rollback,
+widens the compatibility column to 255 characters, and backfills canonical
+titles. Its down migration restores those saved labels without narrowing the
+column. The migration has been authored locally and has not been applied to a
+database.
 
 ## Course membership changes
 
-The existing `PUT /courses/:courseID/teachers` and
-`PUT /courses/:courseID/students` endpoints replace the full membership list.
-The web member-management flow uses the additive `PATCH` contracts below so a
-batch addition cannot silently drop existing members:
+`GET /courses/:courseID/members` returns explicitly assigned teachers and the
+current active student roster derived from class placement. Admin and
+superadmin responses also include `roster_source: "class_placement"` and a
+read-only `roster_transition` preview: newly eligible students and historical
+Course members who no longer match the active placement. The preview does not
+write or delete membership or learning records.
+
+Teacher assignment remains explicit. The web member-management flow uses the
+additive `PATCH` contract so a batch addition cannot silently drop existing
+teachers:
 
 | Method / path | Contract |
 |---|---|
 | `PATCH /courses/:courseID/teachers` | Body: `{ "expected_user_ids": [...], "add_user_ids": [...], "remove_user_ids": [...] }`. Superadmin, principal, curriculum, or admin may update. The expected list must match the current roster; additions must be active teacher or curriculum accounts, and at least one teacher must remain. |
-| `PATCH /courses/:courseID/students` | Same delta shape. Superadmin, principal, or admin may update. Additions must be active students. Explicit removals are rejected while the student has submission, material progress, quiz/exam attempt history, or participation in an active exam. |
 
-Both delta operations run in a transaction, reject duplicate/overlapping IDs,
-and return `COURSE_ROSTER_CHANGED` if the roster changed since it was loaded.
-Clients should reload the roster after a conflict. These operations only
-change the selected course membership; they do not change a student's
-administrative class placement. Moving a student between class groups does not
-invoke either membership endpoint.
+Teacher changes run in a transaction, reject duplicate or overlapping IDs,
+and return `COURSE_ROSTER_CHANGED` if the assignment changed since it was
+loaded. The legacy student `PUT` and `PATCH` endpoints remain available for
+compatibility but return `409 COURSE_STUDENT_ROSTER_DERIVED` to authorized
+callers. Student access changes through the existing Admin/Superadmin class
+placement flow; the server checks active account, active Course, active year,
+and matching class/year on Course reads and learning actions. Course access
+does not depend on a teaching schedule. A placement change affects future
+Course access while preserving legacy memberships and all learning history.
+Published exam participants remain unchanged; draft exam candidates are
+validated against the current class roster.
+
+## Practice quiz question workbooks
+
+The quiz editor offers a separate question-only template and a read-only
+preview. Both endpoints require the caller to retain the existing teaching-staff
+role and manage the selected Course:
+
+| Method / path | Contract |
+|---|---|
+| GET /practice-quizzes/workbook/template?course_id=... | Downloads citra-negara-template-soal-kuis-latihan.xlsx. |
+| POST /practice-quizzes/workbook/preview | Multipart fields: course_id and .xlsx file; returns per-row validation without writing. |
+
+The workbook contains only one Soal sheet: question, options A–F, answer
+key, points, and explanation. It accepts up to 50 rows and 5 MiB. A preview
+may contain both valid and invalid rows; confirmation adds only valid rows to
+the current editor and saves the resulting draft through the existing Practice
+create/update contract. Existing draft questions are appended and retained.
+No question is written to the shared question bank or exam records, and the
+quiz is never published by this flow.
 
 ## User XLSX workbooks
 
@@ -249,6 +319,27 @@ class, status, and created/updated timestamps formatted in WIB. Passwords and
 password hashes are never selected or written. Workbook downloads use private
 no-store response headers. There is no count-only export endpoint; use the
 paginated `GET /users` response's `meta.total` when a count is needed.
+
+## System reports
+
+`GET /governance/system-reports` is available only to `admin` and
+`superadmin`. Optional query fields are `months` (`6` or `12`, default `12`),
+`year_id`, `class_id`, `page`, and `per_page`. Academic filters scope course,
+exam, grading, and activity data. Account counts by role remain system-wide.
+
+The response contains global active/inactive account counts, filtered active
+course/published-exam/pending-grading totals, exam lifecycle counts, and a
+monthly activity series for exam starts, practice-quiz starts, assignment
+submissions, and material completions. It also returns global monthly account
+creation, content publication states, exam/practice/assignment workflow states,
+published-result summary and score bands, class comparisons, and the eight
+Courses with the most learning events in the selected period. Account creation
+and role counts remain system-wide; academic filters scope Course-backed data.
+Months use Asia/Jakarta boundaries. The paginated Course rows reuse the
+published-results and pending-grading definitions from
+`GET /governance/reports`; no student-level identity or answer data is
+returned. Existing `/governance/reports` and its export retain their separate
+role and response contracts.
 
 ## Authentication transport
 
