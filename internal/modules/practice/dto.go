@@ -41,24 +41,25 @@ type QuestionView struct {
 }
 
 type QuizResponse struct {
-	ID            string         `json:"id"`
-	CourseID      string         `json:"course_id"`
-	CourseName    string         `json:"course_name,omitempty"`
-	MaterialID    *string        `json:"material_id,omitempty"`
-	AuthorID      string         `json:"author_id,omitempty"`
-	Title         string         `json:"title"`
-	Instructions  string         `json:"instructions"`
-	Position      uint           `json:"position"`
-	MaxAttempts   uint           `json:"max_attempts"`
-	Status        string         `json:"status"`
-	PublishedAt   *time.Time     `json:"published_at"`
-	QuestionCount uint           `json:"question_count"`
-	MaxScore      float64        `json:"max_score"`
-	AttemptCount  uint           `json:"attempt_count,omitempty"`
-	BestScore     *float64       `json:"best_score,omitempty"`
-	Questions     []QuestionView `json:"questions,omitempty"`
-	CreatedAt     time.Time      `json:"created_at"`
-	UpdatedAt     time.Time      `json:"updated_at"`
+	ID             string         `json:"id"`
+	CourseID       string         `json:"course_id"`
+	CourseName     string         `json:"course_name,omitempty"`
+	MaterialID     *string        `json:"material_id,omitempty"`
+	AuthorID       string         `json:"author_id,omitempty"`
+	Title          string         `json:"title"`
+	Instructions   string         `json:"instructions"`
+	Position       uint           `json:"position"`
+	MaxAttempts    uint           `json:"max_attempts"`
+	Status         string         `json:"status"`
+	PublishedAt    *time.Time     `json:"published_at"`
+	QuestionCount  uint           `json:"question_count"`
+	MaxScore       float64        `json:"max_score"`
+	AttemptCount   uint           `json:"attempt_count,omitempty"`
+	HasOpenAttempt bool           `json:"has_open_attempt,omitempty"`
+	BestScore      *float64       `json:"best_score,omitempty"`
+	Questions      []QuestionView `json:"questions,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
 }
 
 type StartAttemptResponse struct {
@@ -129,5 +130,5 @@ func toQuizResponse(row quizRow, includeAnswers bool) QuizResponse {
 		questionCount = row.QuestionCount
 		maxScore = row.MaxScore
 	}
-	return QuizResponse{ID: row.ID, CourseID: row.CourseID, CourseName: row.CourseName, MaterialID: row.MaterialID, AuthorID: row.AuthorID, Title: row.Title, Instructions: row.Instructions, Position: row.Position, MaxAttempts: row.MaxAttempts, Status: row.Status, PublishedAt: row.PublishedAt, QuestionCount: questionCount, MaxScore: maxScore, AttemptCount: row.AttemptCount, BestScore: row.BestScore, Questions: questions, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
+	return QuizResponse{ID: row.ID, CourseID: row.CourseID, CourseName: row.CourseName, MaterialID: row.MaterialID, AuthorID: row.AuthorID, Title: row.Title, Instructions: row.Instructions, Position: row.Position, MaxAttempts: row.MaxAttempts, Status: row.Status, PublishedAt: row.PublishedAt, QuestionCount: questionCount, MaxScore: maxScore, AttemptCount: row.AttemptCount, HasOpenAttempt: row.HasOpenAttempt, BestScore: row.BestScore, Questions: questions, CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt}
 }

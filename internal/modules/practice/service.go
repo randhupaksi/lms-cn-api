@@ -14,6 +14,7 @@ import (
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
 	"github.com/google/uuid"
 )
@@ -29,6 +30,37 @@ func NewService(repository *Repository, academicsService academics.CourseAccess,
 	return &Service{repository: repository, academics: academicsService, audit: auditRecorder, now: time.Now}
 }
 
+func (s *Service) WorkbookTemplate(ctx context.Context, actor authz.Principal, courseID string) ([]byte, error) {
+	if err := s.requireWorkbookManager(ctx, actor, courseID); err != nil {
+		return nil, err
+	}
+	workbook, err := practiceWorkbookTemplate()
+	if err != nil {
+		return nil, apperror.Wrap(http.StatusInternalServerError, "PRACTICE_WORKBOOK_TEMPLATE_FAILED", "Template soal kuis belum dapat disiapkan", err)
+	}
+	return workbook, nil
+}
+
+func (s *Service) PreviewWorkbook(ctx context.Context, actor authz.Principal, courseID string, data []byte) (PracticeWorkbookPreview, error) {
+	if err := s.requireWorkbookManager(ctx, actor, courseID); err != nil {
+		return PracticeWorkbookPreview{}, err
+	}
+	preview, err := parsePracticeWorkbook(data)
+	if err != nil {
+		return PracticeWorkbookPreview{}, apperror.New(http.StatusUnprocessableEntity, "PRACTICE_WORKBOOK_INVALID", err.Error())
+	}
+	return preview, nil
+}
+
+func (s *Service) requireWorkbookManager(ctx context.Context, actor authz.Principal, courseID string) error {
+	if !actor.IsTeachingStaff() {
+		return apperror.New(http.StatusForbidden, "PRACTICE_WORKBOOK_DENIED", "Hanya pengelola pembelajaran yang dapat menggunakan workbook soal Kuis Latihan")
+	}
+	if strings.TrimSpace(courseID) == "" {
+		return apperror.New(http.StatusUnprocessableEntity, "PRACTICE_WORKBOOK_COURSE_REQUIRED", "Pilih Course tujuan sebelum menggunakan workbook")
+	}
+	return s.academics.RequireCourseManager(ctx, actor, courseID)
+}
 func (s *Service) List(ctx context.Context, actor authz.Principal, courseID string, page pagination.Request) ([]QuizResponse, int64, error) {
 	if courseID != "" {
 		if actor.Role == string(users.RoleStudent) {
@@ -298,17 +330,17 @@ func validateWrite(request WriteRequest) error {
 }
 
 func buildQuiz(authorID string, request WriteRequest) Quiz {
-	id := uuid.NewString()
+	id := recordid.New()
 	return Quiz{ID: id, CourseID: request.CourseID, MaterialID: request.MaterialID, AuthorID: authorID, Title: strings.TrimSpace(request.Title), Instructions: strings.TrimSpace(request.Instructions), Position: request.Position, MaxAttempts: request.MaxAttempts, Status: StatusDraft, Questions: buildQuestions(id, request.CourseID, request.Questions)}
 }
 
 func buildQuestions(quizID, courseID string, inputs []QuestionInput) []QuizQuestion {
 	questions := make([]QuizQuestion, len(inputs))
 	for i, input := range inputs {
-		questionID := uuid.NewString()
+		questionID := recordid.New()
 		options := make([]QuizOption, len(input.Options))
 		for j, option := range input.Options {
-			options[j] = QuizOption{ID: uuid.NewString(), QuestionID: questionID, Content: strings.TrimSpace(option.Content), IsCorrect: option.IsCorrect, Position: uint(j + 1)}
+			options[j] = QuizOption{ID: recordid.New(), QuestionID: questionID, Content: strings.TrimSpace(option.Content), IsCorrect: option.IsCorrect, Position: uint(j + 1)}
 		}
 		questions[i] = QuizQuestion{ID: questionID, QuizID: quizID, CourseID: courseID, Prompt: strings.TrimSpace(input.Prompt), Explanation: strings.TrimSpace(input.Explanation), Points: input.Points, Position: uint(i + 1), Options: options}
 	}

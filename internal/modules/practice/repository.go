@@ -5,8 +5,9 @@ import (
 	"errors"
 	"time"
 
-	"github.com/google/uuid"
+	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -44,11 +45,12 @@ func (r *Repository) ListPaged(ctx context.Context, courseID, role, userID strin
 			(SELECT COUNT(*) FROM practice_quiz_questions qq WHERE qq.quiz_id = q.id) AS question_count,
 			(SELECT COALESCE(SUM(qq.points), 0) FROM practice_quiz_questions qq WHERE qq.quiz_id = q.id) AS max_score,
 			(SELECT COUNT(*) FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ?) AS attempt_count,
+			EXISTS (SELECT 1 FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ? AND qa.status = 'in_progress') AS has_open_attempt,
 			(SELECT MAX(qa.score) FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ? AND qa.status = 'submitted') AS best_score`, userID, userID).
 		Joins("JOIN courses c ON c.id = q.course_id")
 	switch role {
 	case "student":
-		query = query.Joins("JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = ?", userID).Where("q.status = ?", StatusPublished)
+		query = query.Where(academics.CurrentStudentCourseAccessSQL("q.course_id"), userID).Where("q.status = ?", StatusPublished)
 	case "teacher", "curriculum":
 		query = query.Joins("JOIN course_teachers ct ON ct.course_id = q.course_id AND ct.teacher_id = ?", userID)
 	case "admin", "superadmin", "principal":
@@ -169,6 +171,9 @@ func (r *Repository) StartAttempt(ctx context.Context, quizID, studentID, attemp
 		if quiz.Status != StatusPublished {
 			return ErrNotFound
 		}
+		if err := academics.LockCourseStudent(tx, quiz.CourseID, studentID); err != nil {
+			return err
+		}
 		var openAttempt Attempt
 		if err := tx.Where("quiz_id = ? AND student_id = ? AND status = ?", quizID, studentID, AttemptOpen).Order("attempt_number ASC").First(&openAttempt).Error; err == nil {
 			attempt = openAttempt
@@ -222,6 +227,9 @@ func (r *Repository) CompleteAttempt(ctx context.Context, attemptID, studentID s
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
 			}
+			return err
+		}
+		if err := academics.LockCourseStudent(tx, quiz.CourseID, studentID); err != nil {
 			return err
 		}
 		var questions []QuizQuestion
@@ -281,4 +289,4 @@ func roundScore(score float64) float64 { return float64(int64(score*100+0.5)) / 
 
 // newUUID is assigned in this package to keep persistence creation independent
 // from a web request's identifiers.
-func newUUID() string { return uuid.NewString() }
+func newUUID() string { return recordid.New() }

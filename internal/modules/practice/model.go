@@ -83,9 +83,10 @@ func (Answer) TableName() string { return "practice_quiz_answers" }
 
 type quizRow struct {
 	Quiz
-	CourseName    string
-	QuestionCount uint
-	MaxScore      float64
-	AttemptCount  uint
-	BestScore     *float64
+	CourseName     string
+	QuestionCount  uint
+	MaxScore       float64
+	AttemptCount   uint
+	HasOpenAttempt bool
+	BestScore      *float64
 }

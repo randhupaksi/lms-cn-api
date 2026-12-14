@@ -20,8 +20,11 @@ func TestValidateWriteRequiresExactlyOneCorrectOption(t *testing.T) {
 
 func TestToQuizResponseHidesAnswerKeyUntilRequested(t *testing.T) {
 	correct := true
-	quiz := quizRow{Quiz: Quiz{ID: "quiz", CourseID: "course", Title: "Latihan", Questions: []QuizQuestion{{ID: "q1", Prompt: "Pertanyaan", Explanation: "Pembahasan", Points: 1, Position: 1, Options: []QuizOption{{ID: "o1", Content: "A", IsCorrect: correct, Position: 1}}}}}}
+	quiz := quizRow{Quiz: Quiz{ID: "quiz", CourseID: "course", Title: "Latihan", Questions: []QuizQuestion{{ID: "q1", Prompt: "Pertanyaan", Explanation: "Pembahasan", Points: 1, Position: 1, Options: []QuizOption{{ID: "o1", Content: "A", IsCorrect: correct, Position: 1}}}}}, HasOpenAttempt: true}
 	studentView := toQuizResponse(quiz, false)
+	if !studentView.HasOpenAttempt {
+		t.Fatal("open attempt status was not included in the quiz view")
+	}
 	if studentView.Questions[0].Options[0].IsCorrect != nil {
 		t.Fatal("answer key was exposed to the student view")
 	}
