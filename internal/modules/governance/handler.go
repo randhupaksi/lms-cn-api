@@ -13,6 +13,7 @@ import (
 	"lms-cn-api/pkg/response"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -26,6 +27,9 @@ func (h *Handler) RegisterPublicRoutes(group *gin.RouterGroup) {
 func (h *Handler) RegisterRoutes(group *gin.RouterGroup) {
 	group.Use(middleware.RequireRoles("superadmin", "principal", "curriculum", "admin", "teacher"))
 	group.GET("/agenda", h.agenda)
+	adminReports := group.Group("")
+	adminReports.Use(middleware.RequireRoles("admin", "superadmin"))
+	adminReports.GET("/system-reports", h.systemReport)
 	coordinator := group.Group("")
 	coordinator.Use(middleware.RequireRoles("superadmin", "principal", "curriculum"))
 	coordinator.GET("/exams", h.exams)
@@ -118,6 +122,25 @@ func (h *Handler) reports(c *gin.Context) {
 		return
 	}
 	response.SuccessWithMeta(c, 200, "Laporan berhasil dimuat", v, p.Meta(n))
+}
+func (h *Handler) systemReport(c *gin.Context) {
+	months := 12
+	if raw := strings.TrimSpace(c.Query("months")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil {
+			response.FromError(c, apperror.New(http.StatusUnprocessableEntity, "INVALID_REPORT_PERIOD", "Periode laporan harus 6 atau 12 bulan"))
+			return
+		}
+		months = value
+	}
+	principal, _ := middleware.Principal(c)
+	p := pagination.FromContext(c)
+	value, err := h.service.SystemReport(c.Request.Context(), principal, c.Query("year_id"), c.Query("class_id"), months, p.Page, p.PerPage)
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	response.Success(c, http.StatusOK, "Laporan sistem berhasil dimuat", value)
 }
 func (h *Handler) export(c *gin.Context) {
 	a, _ := middleware.Principal(c)

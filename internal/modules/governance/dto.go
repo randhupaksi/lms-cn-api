@@ -81,3 +81,108 @@ type CourseReport struct {
 	Assignments       int64    `json:"assignments"`
 	PendingGrading    int64    `json:"pending_grading"`
 }
+
+type SystemReportQuery struct {
+	Now      time.Time
+	From     time.Time
+	To       time.Time
+	YearID   string
+	ClassID  string
+	Page     int
+	PageSize int
+}
+
+type SystemReportPeriod struct {
+	Months    int    `json:"months"`
+	FromMonth string `json:"from_month"`
+	ToMonth   string `json:"to_month"`
+}
+
+type SystemReportSummary struct {
+	ActiveUsers    int64 `json:"active_users"`
+	InactiveUsers  int64 `json:"inactive_users"`
+	ActiveCourses  int64 `json:"active_courses"`
+	PublishedExams int64 `json:"published_exams"`
+	PendingGrading int64 `json:"pending_grading"`
+}
+
+type SystemReportActivityPoint struct {
+	Month                 string `json:"month"`
+	ExamAttempts          int64  `json:"exam_attempts"`
+	PracticeAttempts      int64  `json:"practice_attempts"`
+	AssignmentSubmissions int64  `json:"assignment_submissions"`
+	MaterialCompletions   int64  `json:"material_completions"`
+}
+
+type SystemReportMonthlyAccounts struct {
+	Month   string `json:"month"`
+	Created int64  `json:"created"`
+}
+
+type SystemReportContentState struct {
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+	Count  int64  `json:"count"`
+}
+
+type SystemReportSubmissionState struct {
+	Kind   string `json:"kind"`
+	Status string `json:"status"`
+	Count  int64  `json:"count"`
+}
+
+type SystemReportResultSummary struct {
+	Total            int64    `json:"total"`
+	BelowReference   int64    `json:"below_reference"`
+	MeetsReference   int64    `json:"meets_reference"`
+	PassingReference float64  `json:"passing_reference"`
+	AverageScore     *float64 `json:"average_score"`
+}
+
+type SystemReportScoreBand struct {
+	Band  string `json:"band"`
+	Count int64  `json:"count"`
+}
+
+type SystemReportClassRow struct {
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	YearName       string   `json:"year_name"`
+	ActiveStudents int64    `json:"active_students"`
+	ActiveCourses  int64    `json:"active_courses"`
+	PublishedExams int64    `json:"published_exams"`
+	ExamAttempts   int64    `json:"exam_attempts"`
+	AverageScore   *float64 `json:"average_score"`
+}
+
+type SystemReportCourseActivity struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	ClassName     string `json:"class_name"`
+	ActivityCount int64  `json:"activity_count"`
+}
+
+type SystemReportCourseMeta struct {
+	Page       int   `json:"page"`
+	PageSize   int   `json:"page_size"`
+	Total      int64 `json:"total"`
+	TotalPages int   `json:"total_pages"`
+}
+
+type SystemReport struct {
+	GeneratedAt      time.Time                     `json:"generated_at"`
+	Period           SystemReportPeriod            `json:"period"`
+	Summary          SystemReportSummary           `json:"summary"`
+	RoleCounts       []RoleCount                   `json:"role_counts"`
+	ExamStates       []StateCount                  `json:"exam_states"`
+	ActivityTrend    []SystemReportActivityPoint   `json:"activity_trend"`
+	MonthlyAccounts  []SystemReportMonthlyAccounts `json:"monthly_accounts"`
+	ContentStates    []SystemReportContentState    `json:"content_states"`
+	SubmissionStates []SystemReportSubmissionState `json:"submission_states"`
+	ResultSummary    SystemReportResultSummary     `json:"result_summary"`
+	ScoreBands       []SystemReportScoreBand       `json:"score_bands"`
+	Classes          []SystemReportClassRow        `json:"classes"`
+	CourseActivity   []SystemReportCourseActivity  `json:"course_activity"`
+	Courses          []CourseReport                `json:"courses"`
+	CourseMeta       SystemReportCourseMeta        `json:"course_meta"`
+}

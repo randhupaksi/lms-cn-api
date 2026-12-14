@@ -60,13 +60,15 @@ func TestGovernanceHTTPRoleBoundary(t *testing.T) {
 }
 
 type syntheticGovernanceRepository struct {
-	readCalls    int
-	examRole     string
-	examUserID   string
-	qualityScope []string
-	reportScope  []string
-	reportYear   string
-	reportClass  string
+	readCalls         int
+	examRole          string
+	examUserID        string
+	qualityScope      []string
+	reportScope       []string
+	reportYear        string
+	reportClass       string
+	systemReportCalls int
+	systemReportQuery SystemReportQuery
 }
 
 func (r *syntheticGovernanceRepository) Exams(_ context.Context, _, _ int, _, role, userID string) ([]ExamReadiness, int64, error) {
@@ -100,8 +102,65 @@ func (r *syntheticGovernanceRepository) Reports(_ context.Context, year, classID
 	r.reportScope = append([]string(nil), scope...)
 	return []CourseReport{{ID: "synthetic-course"}}, 1, nil
 }
+func (r *syntheticGovernanceRepository) SystemReport(_ context.Context, query SystemReportQuery) (SystemReport, error) {
+	r.systemReportCalls++
+	r.systemReportQuery = query
+	return SystemReport{
+		RoleCounts:    []RoleCount{{Role: "student", Active: 5, Inactive: 1}},
+		Courses:       []CourseReport{{ID: "synthetic-course"}},
+		CourseMeta:    SystemReportCourseMeta{Total: 1},
+		ActivityTrend: []SystemReportActivityPoint{{Month: query.From.In(time.FixedZone("Asia/Jakarta", 7*60*60)).Format("2006-01"), ExamAttempts: 2}},
+	}, nil
+}
 func (*syntheticGovernanceRepository) SaveSettings(context.Context, Settings, string, string) error {
 	return nil
+}
+
+func TestSystemReportIsRestrictedAndForwardsScope(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, role := range []string{"admin", "superadmin"} {
+		repository := &syntheticGovernanceRepository{}
+		router := gin.New()
+		group := router.Group("/governance")
+		group.Use(middleware.Authenticate(fakeSession{role: role}))
+		NewHandler(NewService(repository)).RegisterRoutes(group)
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/governance/system-reports?months=6&year_id=synthetic-year&class_id=synthetic-class&page=2&per_page=10", nil)
+		request.Header.Set("Authorization", "Bearer synthetic")
+		router.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || repository.systemReportCalls != 1 {
+			t.Fatalf("%s system report status=%d calls=%d: %s", role, response.Code, repository.systemReportCalls, response.Body.String())
+		}
+		query := repository.systemReportQuery
+		if query.YearID != "synthetic-year" || query.ClassID != "synthetic-class" || query.Page != 2 || query.PageSize != 10 || query.From.IsZero() || query.To.IsZero() {
+			t.Fatalf("system report query was not forwarded: %#v", query)
+		}
+	}
+
+	for _, role := range []string{"principal", "curriculum", "teacher", "student"} {
+		repository := &syntheticGovernanceRepository{}
+		router := gin.New()
+		group := router.Group("/governance")
+		group.Use(middleware.Authenticate(fakeSession{role: role}))
+		NewHandler(NewService(repository)).RegisterRoutes(group)
+		response := httptest.NewRecorder()
+		request := httptest.NewRequest(http.MethodGet, "/governance/system-reports", nil)
+		request.Header.Set("Authorization", "Bearer synthetic")
+		router.ServeHTTP(response, request)
+		if response.Code != http.StatusForbidden || repository.systemReportCalls != 0 {
+			t.Fatalf("%s system report status=%d calls=%d; want forbidden before repository read", role, response.Code, repository.systemReportCalls)
+		}
+	}
+}
+
+func TestCompleteSystemReportMonthlyAccountsAddsZeroMonths(t *testing.T) {
+	zone := time.FixedZone("Asia/Jakarta", 7*60*60)
+	from := time.Date(2026, time.January, 1, 0, 0, 0, 0, zone)
+	rows := []SystemReportMonthlyAccounts{{Month: "2026-01", Created: 4}, {Month: "2026-03", Created: 2}}
+	trend := completeSystemReportMonthlyAccounts(rows, from, 3)
+	if len(trend) != 3 || trend[0].Month != "2026-01" || trend[0].Created != 4 || trend[1].Month != "2026-02" || trend[1].Created != 0 || trend[2].Month != "2026-03" || trend[2].Created != 2 {
+		t.Fatalf("unexpected monthly account trend: %#v", trend)
+	}
 }
 
 func TestCurriculumGovernanceReadsAreScopedAndExportRemainsRestricted(t *testing.T) {

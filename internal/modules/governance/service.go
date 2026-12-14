@@ -20,6 +20,7 @@ type governanceRepository interface {
 	Settings(context.Context) (Settings, error)
 	History(context.Context) ([]ChangeRow, error)
 	Reports(context.Context, string, string, int, int, ...string) ([]CourseReport, int64, error)
+	SystemReport(context.Context, SystemReportQuery) (SystemReport, error)
 	SaveSettings(context.Context, Settings, string, string) error
 }
 
@@ -182,4 +183,111 @@ func (s *Service) Reports(ctx context.Context, a authz.Principal, year, classID 
 	}
 	v, n, e := s.repository.Reports(ctx, year, classID, page, size, a.Role, a.UserID)
 	return v, n, failure(e)
+}
+
+func (s *Service) SystemReport(ctx context.Context, a authz.Principal, yearID, classID string, months, page, pageSize int) (SystemReport, error) {
+	if err := a.RequireRole("admin", "superadmin"); err != nil {
+		return SystemReport{}, err
+	}
+	if months != 6 && months != 12 {
+		return SystemReport{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_REPORT_PERIOD", "Periode laporan harus 6 atau 12 bulan")
+	}
+	if page < 1 || pageSize < 1 || pageSize > 100 {
+		return SystemReport{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_REPORT_PAGINATION", "Pagination laporan tidak valid")
+	}
+
+	now := s.now().UTC()
+	zone := time.FixedZone("Asia/Jakarta", 7*60*60)
+	localNow := now.In(zone)
+	currentMonth := time.Date(localNow.Year(), localNow.Month(), 1, 0, 0, 0, 0, zone)
+	from := currentMonth.AddDate(0, -(months - 1), 0)
+	to := currentMonth.AddDate(0, 1, 0)
+	query := SystemReportQuery{
+		Now: now, From: from.UTC(), To: to.UTC(), YearID: strings.TrimSpace(yearID),
+		ClassID: strings.TrimSpace(classID), Page: page, PageSize: pageSize,
+	}
+	report, err := s.repository.SystemReport(ctx, query)
+	if err != nil {
+		return SystemReport{}, failure(err)
+	}
+	report.GeneratedAt = now
+	report.Period = SystemReportPeriod{Months: months, FromMonth: from.Format("2006-01"), ToMonth: localNow.Format("2006-01")}
+	report.ActivityTrend = completeSystemReportTrend(report.ActivityTrend, from, months)
+	report.MonthlyAccounts = completeSystemReportMonthlyAccounts(report.MonthlyAccounts, from, months)
+	if report.RoleCounts == nil {
+		report.RoleCounts = []RoleCount{}
+	}
+	if report.ExamStates == nil {
+		report.ExamStates = []StateCount{}
+	}
+	if report.ContentStates == nil {
+		report.ContentStates = []SystemReportContentState{}
+	}
+	if report.SubmissionStates == nil {
+		report.SubmissionStates = []SystemReportSubmissionState{}
+	}
+	if report.ScoreBands == nil {
+		report.ScoreBands = []SystemReportScoreBand{}
+	}
+	if report.Classes == nil {
+		report.Classes = []SystemReportClassRow{}
+	}
+	if report.CourseActivity == nil {
+		report.CourseActivity = []SystemReportCourseActivity{}
+	}
+	if report.Courses == nil {
+		report.Courses = []CourseReport{}
+	}
+	report.CourseMeta.Page = page
+	report.CourseMeta.PageSize = pageSize
+	if report.CourseMeta.Total > 0 {
+		report.CourseMeta.TotalPages = int((report.CourseMeta.Total + int64(pageSize) - 1) / int64(pageSize))
+	} else {
+		report.CourseMeta.TotalPages = 1
+	}
+	for _, item := range report.RoleCounts {
+		report.Summary.ActiveUsers += item.Active
+		report.Summary.InactiveUsers += item.Inactive
+	}
+	return report, nil
+}
+
+func completeSystemReportTrend(rows []SystemReportActivityPoint, from time.Time, months int) []SystemReportActivityPoint {
+	byMonth := make(map[string]SystemReportActivityPoint, len(rows))
+	for _, row := range rows {
+		byMonth[row.Month] = row
+	}
+	zone := from.Location()
+	if zone == nil {
+		zone = time.FixedZone("Asia/Jakarta", 7*60*60)
+	}
+	first := from.In(zone)
+	trend := make([]SystemReportActivityPoint, 0, months)
+	for index := 0; index < months; index++ {
+		month := first.AddDate(0, index, 0).Format("2006-01")
+		point := byMonth[month]
+		point.Month = month
+		trend = append(trend, point)
+	}
+	return trend
+}
+
+func completeSystemReportMonthlyAccounts(rows []SystemReportMonthlyAccounts, from time.Time, months int) []SystemReportMonthlyAccounts {
+	byMonth := make(map[string]SystemReportMonthlyAccounts, len(rows))
+	for _, row := range rows {
+		byMonth[row.Month] = row
+	}
+	zone := from.Location()
+	if zone == nil {
+		zone = time.FixedZone("Asia/Jakarta", 7*60*60)
+	}
+	first := from.In(zone)
+	trend := make([]SystemReportMonthlyAccounts, 0, months)
+	for index := 0; index < months; index++ {
+		month := first.AddDate(0, index, 0).Format("2006-01")
+		point := byMonth[month]
+		point.Month = month
+		trend = append(trend, point)
+	}
+	return trend
 }
