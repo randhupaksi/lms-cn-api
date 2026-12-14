@@ -11,8 +11,8 @@ import (
 	"lms-cn-api/internal/config"
 	"lms-cn-api/internal/database"
 	"lms-cn-api/internal/modules/users"
+	"lms-cn-api/pkg/recordid"
 
-	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -66,7 +66,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	admin := users.User{ID: uuid.NewString(), Identifier: identifier, FullName: fullName, Role: role, Status: users.StatusActive, PasswordHash: string(hash), MustChangePassword: true}
+	admin := users.User{ID: recordid.New(), Identifier: identifier, FullName: fullName, Role: role, Status: users.StatusActive, PasswordHash: string(hash), MustChangePassword: true}
 	if err := repository.Create(ctx, &admin); err != nil {
 		log.Fatal(err)
 	}

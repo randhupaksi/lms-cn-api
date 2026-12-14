@@ -3,11 +3,12 @@ package governance
 import (
 	"context"
 	"encoding/json"
-	"github.com/google/uuid"
-	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 	"lms-cn-api/internal/modules/audit"
 	"lms-cn-api/pkg/apperror"
+	"lms-cn-api/pkg/recordid"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func (r *Repository) SaveSettings(ctx context.Context, value Settings, actorID, reason string) error {
@@ -28,7 +29,7 @@ func (r *Repository) SaveSettings(ctx context.Context, value Settings, actorID, 
 		if err != nil {
 			return err
 		}
-		if err = tx.Create(&SettingChange{ID: uuid.NewString(), ActorID: actorID, Version: value.Version, Reason: reason, Snapshot: snapshot, CreatedAt: value.UpdatedAt}).Error; err != nil {
+		if err = tx.Create(&SettingChange{ID: recordid.New(), ActorID: actorID, Version: value.Version, Reason: reason, Snapshot: snapshot, CreatedAt: value.UpdatedAt}).Error; err != nil {
 			return err
 		}
 		return audit.NewService(tx).Record(ctx, audit.Record{ActorID: actorID, Action: "school.settings_updated", EntityType: "school_settings", Metadata: map[string]any{"version": value.Version, "reason": reason}})

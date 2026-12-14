@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"lms-cn-api/internal/authz"
 	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/internal/modules/assignments"
@@ -16,9 +17,7 @@ import (
 	"lms-cn-api/internal/modules/materials"
 	"lms-cn-api/internal/modules/practice"
 	"lms-cn-api/pkg/apperror"
-
-	"github.com/google/uuid"
-	"gorm.io/gorm"
+	"lms-cn-api/pkg/recordid"
 )
 
 type Service struct {
@@ -165,7 +164,7 @@ func (s *Service) Import(ctx context.Context, actor authz.Principal, courseID st
 			}
 		}
 		for _, item := range rows.Materials {
-			id := uuid.NewString()
+			id := recordid.New()
 			doc, _ := json.Marshal(map[string]any{"type": "doc", "content": richParagraphs(item.Content)})
 			rich := string(doc)
 			material := materials.Material{ID: id, CourseID: courseID, AuthorID: actor.UserID, Title: item.Title, Description: item.Description, Content: item.Content, ContentJSON: &rich, Position: item.Position, EstimatedMinutes: item.EstimatedMinutes, Status: materials.StatusDraft}
@@ -175,13 +174,13 @@ func (s *Service) Import(ctx context.Context, actor authz.Principal, courseID st
 			existingMaterials[strings.ToLower(item.Title)] = id
 		}
 		for _, item := range rows.Assignments {
-			assignment := assignments.Assignment{ID: uuid.NewString(), CourseID: courseID, AuthorID: actor.UserID, Title: item.Title, Instructions: item.Instructions, DueAt: item.DueAt.UTC(), MaxScore: item.MaxScore, RubricJSON: item.RubricJSON, Status: assignments.StatusDraft}
+			assignment := assignments.Assignment{ID: recordid.New(), CourseID: courseID, AuthorID: actor.UserID, Title: item.Title, Instructions: item.Instructions, DueAt: item.DueAt.UTC(), MaxScore: item.MaxScore, RubricJSON: item.RubricJSON, Status: assignments.StatusDraft}
 			if err := tx.Create(&assignment).Error; err != nil {
 				return err
 			}
 		}
 		for _, item := range rows.Quizzes {
-			quiz := practice.Quiz{ID: uuid.NewString(), CourseID: courseID, AuthorID: actor.UserID, Title: item.Title, Instructions: item.Instructions, Position: item.Position, MaxAttempts: item.MaxAttempts, Status: practice.StatusDraft}
+			quiz := practice.Quiz{ID: recordid.New(), CourseID: courseID, AuthorID: actor.UserID, Title: item.Title, Instructions: item.Instructions, Position: item.Position, MaxAttempts: item.MaxAttempts, Status: practice.StatusDraft}
 			if item.MaterialTitle != "" {
 				id := existingMaterials[strings.ToLower(item.MaterialTitle)]
 				quiz.MaterialID = &id
@@ -190,12 +189,12 @@ func (s *Service) Import(ctx context.Context, actor authz.Principal, courseID st
 				return err
 			}
 			for qi, source := range item.Questions {
-				question := practice.QuizQuestion{ID: uuid.NewString(), QuizID: quiz.ID, CourseID: courseID, Prompt: source.Prompt, Points: source.Points, Explanation: source.Explanation, Position: uint(qi + 1)}
+				question := practice.QuizQuestion{ID: recordid.New(), QuizID: quiz.ID, CourseID: courseID, Prompt: source.Prompt, Points: source.Points, Explanation: source.Explanation, Position: uint(qi + 1)}
 				if err := tx.Create(&question).Error; err != nil {
 					return err
 				}
 				for oi, content := range source.Options {
-					option := practice.QuizOption{ID: uuid.NewString(), QuestionID: question.ID, Content: content, Position: uint(oi + 1), IsCorrect: oi == source.CorrectOption}
+					option := practice.QuizOption{ID: recordid.New(), QuestionID: question.ID, Content: content, Position: uint(oi + 1), IsCorrect: oi == source.CorrectOption}
 					if err := tx.Create(&option).Error; err != nil {
 						return err
 					}

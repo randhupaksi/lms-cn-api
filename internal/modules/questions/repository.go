@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 
+	"lms-cn-api/pkg/recordid"
+
 	"lms-cn-api/pkg/pagination"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
-	"github.com/google/uuid"
 )
 
 var (
-	ErrNotFound = errors.New("question not found")
-	ErrImportDuplicate = errors.New("question import contains a duplicate")
+	ErrNotFound                  = errors.New("question not found")
+	ErrImportDuplicate           = errors.New("question import contains a duplicate")
 	ErrImportIdempotencyConflict = errors.New("question import idempotency key conflict")
 )
 
@@ -139,7 +140,7 @@ func (r *Repository) ImportQuestionBatch(ctx context.Context, courseID, actorID,
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Table("courses").Select("id").Where("id = ?", courseID).Take(&lockedCourse).Error; err != nil {
 			return err
 		}
-		batch := ImportBatch{ID: uuid.NewString(), CourseID: courseID, ActorID: actorID, IdempotencyKey: idempotencyKey, ContentSHA256: digest, QuestionCount: len(values)}
+		batch := ImportBatch{ID: recordid.New(), CourseID: courseID, ActorID: actorID, IdempotencyKey: idempotencyKey, ContentSHA256: digest, QuestionCount: len(values)}
 		if err := tx.Create(&batch).Error; err != nil {
 			return err
 		}
@@ -162,11 +163,11 @@ func (r *Repository) ImportQuestionBatch(ctx context.Context, courseID, actorID,
 				return ErrImportDuplicate
 			}
 			fingerprints[fingerprint] = struct{}{}
-			question.ID = uuid.NewString()
+			question.ID = recordid.New()
 			question.CourseID = courseID
 			question.AuthorID = actorID
 			for optionIndex := range question.Options {
-				question.Options[optionIndex].ID = uuid.NewString()
+				question.Options[optionIndex].ID = recordid.New()
 				question.Options[optionIndex].QuestionID = question.ID
 				question.Options[optionIndex].Position = uint(optionIndex + 1)
 			}

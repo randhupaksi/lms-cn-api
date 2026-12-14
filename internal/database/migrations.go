@@ -63,6 +63,14 @@ func RunMigrations(ctx context.Context, db *gorm.DB, directory string) error {
 				result = errors.Join(result, errors.New("could not release migration lock"))
 			}
 		}()
+		defer func() {
+			resetCtx, cancelReset := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancelReset()
+			if err := conn.WithContext(resetCtx).Exec("SET FOREIGN_KEY_CHECKS=1").Error; err != nil {
+				discardMigrationConnection(conn)
+				result = errors.Join(result, errors.New("could not restore foreign key checks after migration"))
+			}
+		}()
 		return applyMigrations(conn.Session(&gorm.Session{NewDB: true}), directory, files)
 	})
 }
@@ -106,6 +114,15 @@ func applyMigrations(db *gorm.DB, directory string, files []string) error {
 		}
 
 		if err := db.Transaction(func(tx *gorm.DB) error {
+			if filename == compactRecordIDMigration {
+				if err := allowCompactRecordIDMigration(tx); err != nil {
+					return err
+				}
+				if err := applyCompactRecordIDs(tx); err != nil {
+					return fmt.Errorf("compact persistent record IDs: %w", err)
+				}
+				return tx.Exec("INSERT INTO schema_migrations (version) VALUES (?)", filename).Error
+			}
 			for index, statement := range statements {
 				statement = migrationForEngine(statement, serverVersion)
 				if err := tx.Exec(statement).Error; err != nil {
@@ -118,6 +135,20 @@ func applyMigrations(db *gorm.DB, directory string, files []string) error {
 		}
 	}
 	return nil
+}
+
+func allowCompactRecordIDMigration(db *gorm.DB) error {
+	var databaseName string
+	if err := db.Raw("SELECT DATABASE()").Scan(&databaseName).Error; err != nil {
+		return fmt.Errorf("identify ID migration target: %w", err)
+	}
+	if strings.HasSuffix(databaseName, "_test") {
+		return nil
+	}
+	if os.Getenv("LMS_ALLOW_COMPACT_RECORD_ID_MIGRATION") == "1" {
+		return nil
+	}
+	return fmt.Errorf("compact record ID migration is a one-time data cutover; use a disposable *_test database or set LMS_ALLOW_COMPACT_RECORD_ID_MIGRATION=1 after backing up and approving this database")
 }
 
 func migrationForEngine(statement, version string) string {

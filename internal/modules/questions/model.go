@@ -34,13 +34,13 @@ type Option struct {
 func (Option) TableName() string { return "question_options" }
 
 type ImportBatch struct {
-	ID              string `gorm:"type:char(36);primaryKey"`
-	CourseID        string `gorm:"type:char(36);not null"`
-	ActorID         string `gorm:"type:char(36);not null"`
-	IdempotencyKey  string `gorm:"size:120;not null"`
-	ContentSHA256   string `gorm:"size:64;not null"`
-	QuestionCount   int    `gorm:"not null"`
-	CreatedAt       time.Time
+	ID             string `gorm:"type:char(36);primaryKey"`
+	CourseID       string `gorm:"type:char(36);not null"`
+	ActorID        string `gorm:"type:char(36);not null"`
+	IdempotencyKey string `gorm:"size:120;not null"`
+	ContentSHA256  string `gorm:"size:64;not null"`
+	QuestionCount  int    `gorm:"not null"`
+	CreatedAt      time.Time
 }
 
 func (ImportBatch) TableName() string { return "question_import_batches" }

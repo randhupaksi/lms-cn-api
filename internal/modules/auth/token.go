@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"lms-cn-api/internal/authz"
+	"lms-cn-api/pkg/recordid"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -51,6 +52,9 @@ func (m *TokenManager) VerifyAccessToken(rawToken string) (authz.Principal, erro
 	}, jwt.WithIssuer(m.issuer), jwt.WithExpirationRequired())
 	if err != nil || !token.Valid || claims.Subject == "" || claims.SessionID == "" {
 		return authz.Principal{}, errors.New("invalid access token")
+	}
+	if compact, normalizeErr := recordid.Normalize(claims.Subject); normalizeErr == nil {
+		claims.Subject = compact
 	}
 	return authz.Principal{UserID: claims.Subject, SessionID: claims.SessionID, Role: claims.Role, MustChangePassword: claims.MustChangePassword}, nil
 }

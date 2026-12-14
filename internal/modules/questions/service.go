@@ -12,6 +12,7 @@ import (
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
 	"github.com/google/uuid"
 )
@@ -124,10 +125,10 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Wri
 		return Response{}, err
 	}
 	question := Question{
-		ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID,
+		ID: recordid.New(), CourseID: request.CourseID, AuthorID: actor.UserID,
 		Type: request.Type, Stem: strings.TrimSpace(request.Stem), DefaultPoints: request.DefaultPoints,
 		Explanation: strings.TrimSpace(request.Explanation),
-		Category: strings.TrimSpace(request.Category), Tags: normalizeTags(request.Tags),
+		Category:    strings.TrimSpace(request.Category), Tags: normalizeTags(request.Tags),
 		Status: "active", Version: 1,
 	}
 	question.Options = buildOptions(question.ID, request.Options)
@@ -236,7 +237,7 @@ func validateOptions(options []OptionRequest) error {
 func buildOptions(questionID string, requests []OptionRequest) []Option {
 	result := make([]Option, len(requests))
 	for index, option := range requests {
-		result[index] = Option{ID: uuid.NewString(), QuestionID: questionID, Content: strings.TrimSpace(option.Content), IsCorrect: option.IsCorrect, Position: uint(index + 1)}
+		result[index] = Option{ID: recordid.New(), QuestionID: questionID, Content: strings.TrimSpace(option.Content), IsCorrect: option.IsCorrect, Position: uint(index + 1)}
 	}
 	return result
 }

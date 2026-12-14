@@ -11,8 +11,8 @@ import (
 	"lms-cn-api/internal/authz"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
@@ -72,7 +72,7 @@ func (s *Service) Record(ctx context.Context, record Record) error {
 		entityID = &record.EntityID
 	}
 	event := Event{
-		ID:         uuid.NewString(),
+		ID:         recordid.New(),
 		ActorID:    actorID,
 		Action:     record.Action,
 		EntityType: record.EntityType,
