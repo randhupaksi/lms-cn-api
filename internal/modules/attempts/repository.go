@@ -7,6 +7,7 @@ import (
 
 	"lms-cn-api/internal/modules/exams"
 	"lms-cn-api/internal/modules/grading"
+	"lms-cn-api/pkg/recordid"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -81,14 +82,14 @@ func (r *Repository) Start(ctx context.Context, examID, studentID, idempotencyKe
 		if deadline.After(exam.EndsAt) {
 			deadline = exam.EndsAt
 		}
-		result = Attempt{ID: uuid.NewString(), ExamID: examID, StudentID: studentID, Status: StatusInProgress, StartIdempotencyKey: idempotencyKey, StartedAt: now, DeadlineAt: deadline}
+		result = Attempt{ID: recordid.New(), ExamID: examID, StudentID: studentID, Status: StatusInProgress, StartIdempotencyKey: idempotencyKey, StartedAt: now, DeadlineAt: deadline}
 		if err := tx.Create(&result).Error; err != nil {
 			if errors.Is(err, gorm.ErrDuplicatedKey) {
 				return errConcurrentStart
 			}
 			return err
 		}
-		return tx.Create(&Event{ID: uuid.NewString(), AttemptID: result.ID, ActorID: studentID, EventType: "attempt.started", Metadata: []byte("{}")}).Error
+		return tx.Create(&Event{ID: recordid.New(), AttemptID: result.ID, ActorID: studentID, EventType: "attempt.started", Metadata: []byte("{}")}).Error
 	})
 	if errors.Is(err, errConcurrentStart) {
 		// Read outside the rolled-back transaction so MySQL's repeatable-read
@@ -176,7 +177,7 @@ func (r *Repository) SaveAnswer(ctx context.Context, attemptID, studentID, key s
 		var answer Answer
 		err = tx.Where("attempt_id = ? AND exam_question_id = ?", attemptID, request.ExamQuestionID).First(&answer).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			answer = Answer{ID: uuid.NewString(), AttemptID: attemptID, ExamQuestionID: request.ExamQuestionID, SelectedOptionID: request.SelectedOptionID, Revision: 1, SavedAt: now}
+			answer = Answer{ID: recordid.New(), AttemptID: attemptID, ExamQuestionID: request.ExamQuestionID, SelectedOptionID: request.SelectedOptionID, Revision: 1, SavedAt: now}
 			if err := tx.Create(&answer).Error; err != nil {
 				return err
 			}
@@ -234,7 +235,7 @@ func (r *Repository) Finalize(ctx context.Context, attemptID, studentID, mode st
 		if err := tx.Save(&attempt).Error; err != nil {
 			return err
 		}
-		grade := gradeRecord{ID: uuid.NewString(), AttemptID: attempt.ID, ExamID: attempt.ExamID, StudentID: attempt.StudentID, Status: "draft", Score: score.Earned, MaxScore: score.Maximum, GradedAt: now}
+		grade := gradeRecord{ID: recordid.New(), AttemptID: attempt.ID, ExamID: attempt.ExamID, StudentID: attempt.StudentID, Status: "draft", Score: score.Earned, MaxScore: score.Maximum, GradedAt: now}
 		if err := tx.Table("results").Create(&grade).Error; err != nil {
 			return err
 		}
@@ -242,7 +243,7 @@ func (r *Repository) Finalize(ctx context.Context, attemptID, studentID, mode st
 		if status == StatusExpired {
 			eventType = "attempt.expired"
 		}
-		if err := tx.Create(&Event{ID: uuid.NewString(), AttemptID: attempt.ID, ActorID: attempt.StudentID, EventType: eventType, Metadata: []byte("{}")}).Error; err != nil {
+		if err := tx.Create(&Event{ID: recordid.New(), AttemptID: attempt.ID, ActorID: attempt.StudentID, EventType: eventType, Metadata: []byte("{}")}).Error; err != nil {
 			return err
 		}
 		result = attempt

@@ -13,8 +13,7 @@ import (
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
-
-	"github.com/google/uuid"
+	"lms-cn-api/pkg/recordid"
 )
 
 var schoolTimezone = time.FixedZone("Asia/Jakarta", 7*60*60)
@@ -55,7 +54,7 @@ func (s *Service) CreateAnnouncement(ctx context.Context, actor authz.Principal,
 	if err := validateAnnouncement(request, s.now().UTC()); err != nil {
 		return AnnouncementResponse{}, err
 	}
-	announcement := Announcement{ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Body: strings.TrimSpace(request.Body), Priority: request.Priority, Status: AnnouncementDraft, ScheduledAt: request.ScheduledAt}
+	announcement := Announcement{ID: recordid.New(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Body: strings.TrimSpace(request.Body), Priority: request.Priority, Status: AnnouncementDraft, ScheduledAt: request.ScheduledAt}
 	if err := s.repository.CreateAnnouncement(ctx, &announcement); err != nil {
 		return AnnouncementResponse{}, apperror.Wrap(http.StatusInternalServerError, "ANNOUNCEMENT_CREATE_FAILED", "Gagal membuat pengumuman", err)
 	}

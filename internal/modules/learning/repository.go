@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/pkg/pagination"
 
 	"gorm.io/gorm"
@@ -25,7 +26,7 @@ func (r *Repository) ListAnnouncements(ctx context.Context, courseID, role, user
 	query := r.db.WithContext(ctx).Table("course_announcements a").Select("a.*, c.name AS course_name").Joins("JOIN courses c ON c.id = a.course_id")
 	switch role {
 	case "student":
-		query = query.Joins("JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = ?", userID).
+		query = query.Where(academics.CurrentStudentCourseAccessSQL("a.course_id"), userID).
 			Where("a.status = ? AND (a.scheduled_at IS NULL OR a.scheduled_at <= ?)", AnnouncementPublished, now)
 	case "teacher", "curriculum":
 		query = query.Joins("JOIN course_teachers ct ON ct.course_id = a.course_id AND ct.teacher_id = ?", userID)
@@ -98,7 +99,7 @@ func (r *Repository) Publish(ctx context.Context, id string, now time.Time) erro
 
 func (r *Repository) Calendar(ctx context.Context, role, userID string, start, end time.Time) ([]CalendarEvent, error) {
 	assignmentScope, assignmentArgs := courseScope("a.course_id", role, userID)
-	examScope, examArgs := courseScope("e.course_id", role, userID)
+	examScope, examArgs := examCalendarScope("e.id", "e.course_id", role, userID)
 	announcementScope, announcementArgs := courseScope("n.course_id", role, userID)
 	query := `SELECT * FROM (
 		SELECT a.id, 'assignment_due' AS kind, a.title, c.name AS course_name, a.due_at AS starts_at
@@ -159,10 +160,17 @@ func (r *Repository) Calendar(ctx context.Context, role, userID string, start, e
 func courseScope(courseColumn, role, userID string) (string, []any) {
 	switch role {
 	case "student":
-		return "EXISTS (SELECT 1 FROM course_students cs WHERE cs.course_id = " + courseColumn + " AND cs.student_id = ?)", []any{userID}
+		return academics.CurrentStudentCourseAccessSQL(courseColumn), []any{userID}
 	case "teacher", "curriculum":
 		return "EXISTS (SELECT 1 FROM course_teachers ct WHERE ct.course_id = " + courseColumn + " AND ct.teacher_id = ?)", []any{userID}
 	default:
 		return "1 = 1", nil
 	}
+}
+
+func examCalendarScope(examColumn, courseColumn, role, userID string) (string, []any) {
+	if role == "student" {
+		return "EXISTS (SELECT 1 FROM exam_participants ep WHERE ep.exam_id = " + examColumn + " AND ep.student_id = ?)", []any{userID}
+	}
+	return courseScope(courseColumn, role, userID)
 }

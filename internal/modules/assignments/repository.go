@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/pkg/pagination"
 
 	"gorm.io/gorm"
@@ -46,7 +47,7 @@ func (r *Repository) ListPaged(ctx context.Context, courseID, role, userID strin
 	case "teacher", "curriculum":
 		query = query.Joins("JOIN course_teachers ct ON ct.course_id = a.course_id AND ct.teacher_id = ?", userID)
 	case "student":
-		query = query.Joins("JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = ?", userID).
+		query = query.Where(academics.CurrentStudentCourseAccessSQL("a.course_id"), userID).
 			Select(`a.*, c.name AS course_name, s.id AS submission_id, s.student_id AS submission_student_id,
 				s.content AS submission_content, s.attachment_url AS submission_attachment_url,
 				s.status AS submission_status, s.score AS submission_score, s.feedback AS submission_feedback,
@@ -113,47 +114,50 @@ func (r *Repository) Publish(ctx context.Context, id string, now time.Time) erro
 }
 
 func (r *Repository) Submit(ctx context.Context, submission *Submission) error {
-	db := r.db.WithContext(ctx)
-	var existing Submission
-	err := db.Where("assignment_id = ? AND student_id = ?", submission.AssignmentID, submission.StudentID).First(&existing).Error
-	if err == nil {
-		if existing.Status != "returned" {
-			if sameSubmissionContent(existing, *submission) {
-				return nil
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var assignment Assignment
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&assignment, "id = ?", submission.AssignmentID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrNotFound
 			}
-			return ErrSubmissionConflict
-		}
-
-		result := db.Model(&Submission{}).Where("id = ? AND status = ?", existing.ID, "returned").Updates(map[string]any{
-			"content":        submission.Content,
-			"attachment_url": submission.AttachmentURL,
-			"status":         "submitted",
-			"score":          nil,
-			"feedback":       "",
-			"submitted_at":   submission.SubmittedAt,
-			"graded_at":      nil,
-			"graded_by":      nil,
-			"updated_at":     submission.SubmittedAt,
-		})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected > 0 {
-			return nil
-		}
-		return r.acceptMatchingRetry(db, *submission)
-	}
-	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return err
-	}
-
-	if err := db.Create(submission).Error; err != nil {
-		if !errors.Is(err, gorm.ErrDuplicatedKey) {
 			return err
 		}
-		return r.acceptMatchingRetry(db, *submission)
-	}
-	return nil
+		if err := academics.LockCourseStudent(tx, assignment.CourseID, submission.StudentID); err != nil {
+			return err
+		}
+		var existing Submission
+		err := tx.Where("assignment_id = ? AND student_id = ?", submission.AssignmentID, submission.StudentID).First(&existing).Error
+		if err == nil {
+			if existing.Status != "returned" {
+				if sameSubmissionContent(existing, *submission) {
+					return nil
+				}
+				return ErrSubmissionConflict
+			}
+			result := tx.Model(&Submission{}).Where("id = ? AND status = ?", existing.ID, "returned").Updates(map[string]any{
+				"content": submission.Content, "attachment_url": submission.AttachmentURL, "status": "submitted",
+				"score": nil, "feedback": "", "submitted_at": submission.SubmittedAt,
+				"graded_at": nil, "graded_by": nil, "updated_at": submission.SubmittedAt,
+			})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected > 0 {
+				return nil
+			}
+			return r.acceptMatchingRetry(tx, *submission)
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err := tx.Create(submission).Error; err != nil {
+			if !errors.Is(err, gorm.ErrDuplicatedKey) {
+				return err
+			}
+			return r.acceptMatchingRetry(tx, *submission)
+		}
+		return nil
+	})
 }
 
 func (r *Repository) acceptMatchingRetry(db *gorm.DB, incoming Submission) error {

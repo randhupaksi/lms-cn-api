@@ -14,8 +14,7 @@ import (
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
-
-	"github.com/google/uuid"
+	"lms-cn-api/pkg/recordid"
 )
 
 type Service struct {
@@ -73,7 +72,7 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Wri
 	if err != nil {
 		return Response{}, err
 	}
-	assignment := Assignment{ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Instructions: strings.TrimSpace(request.Instructions), DueAt: request.DueAt.UTC(), MaxScore: request.MaxScore, RubricJSON: rubricJSON, Status: StatusDraft}
+	assignment := Assignment{ID: recordid.New(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Instructions: strings.TrimSpace(request.Instructions), DueAt: request.DueAt.UTC(), MaxScore: request.MaxScore, RubricJSON: rubricJSON, Status: StatusDraft}
 	if err := s.repository.Create(ctx, &assignment); err != nil {
 		return Response{}, apperror.Wrap(http.StatusInternalServerError, "ASSIGNMENT_CREATE_FAILED", "Gagal membuat tugas", err)
 	}
@@ -147,7 +146,7 @@ func (s *Service) Submit(ctx context.Context, actor authz.Principal, id string, 
 		return err
 	}
 	now := s.now().UTC()
-	submission := Submission{ID: uuid.NewString(), AssignmentID: id, StudentID: actor.UserID, Content: request.Content, AttachmentURL: strings.TrimSpace(request.AttachmentURL), Status: "submitted", SubmittedAt: now}
+	submission := Submission{ID: recordid.New(), AssignmentID: id, StudentID: actor.UserID, Content: request.Content, AttachmentURL: strings.TrimSpace(request.AttachmentURL), Status: "submitted", SubmittedAt: now}
 	if err := s.repository.Submit(ctx, &submission); err != nil {
 		if errors.Is(err, ErrSubmissionConflict) {
 			return apperror.New(http.StatusConflict, "ASSIGNMENT_RESUBMISSION_DENIED", "Pengumpulan hanya dapat diperbaiki setelah dikembalikan guru")

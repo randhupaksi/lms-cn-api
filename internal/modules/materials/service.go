@@ -15,8 +15,7 @@ import (
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
-
-	"github.com/google/uuid"
+	"lms-cn-api/pkg/recordid"
 )
 
 type Service struct {
@@ -100,7 +99,7 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Wri
 	if estimatedMinutes == 0 {
 		estimatedMinutes = 5
 	}
-	material := Material{ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Description: strings.TrimSpace(request.Description), Content: strings.TrimSpace(request.Content), ContentJSON: richContent, Position: request.Position, EstimatedMinutes: estimatedMinutes, Status: StatusDraft}
+	material := Material{ID: recordid.New(), CourseID: request.CourseID, AuthorID: actor.UserID, Title: strings.TrimSpace(request.Title), Description: strings.TrimSpace(request.Description), Content: strings.TrimSpace(request.Content), ContentJSON: richContent, Position: request.Position, EstimatedMinutes: estimatedMinutes, Status: StatusDraft}
 	if err := s.repository.Create(ctx, &material); err != nil {
 		return Response{}, apperror.Wrap(http.StatusInternalServerError, "MATERIAL_CREATE_FAILED", "Gagal membuat materi", err)
 	}
@@ -189,7 +188,7 @@ func (s *Service) UploadAttachment(ctx context.Context, actor authz.Principal, m
 	}
 	checksum := sha256.Sum256(data)
 	attachment := Attachment{
-		ID:             uuid.NewString(),
+		ID:             recordid.New(),
 		MaterialID:     materialID,
 		FileName:       name,
 		ContentType:    contentType,
@@ -300,6 +299,10 @@ func prepareRichContent(request WriteRequest) (*string, []string, error) {
 	if err != nil {
 		return nil, nil, apperror.New(http.StatusUnprocessableEntity, "MATERIAL_CONTENT_INVALID", err.Error())
 	}
-	rich := string(request.RichContent)
+	compactContent, err := compactRichContentAttachmentIDs(request.RichContent)
+	if err != nil {
+		return nil, nil, apperror.New(http.StatusUnprocessableEntity, "MATERIAL_CONTENT_INVALID", "Referensi gambar materi tidak valid")
+	}
+	rich := string(compactContent)
 	return &rich, imageIDs, nil
 }

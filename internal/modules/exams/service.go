@@ -13,8 +13,7 @@ import (
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/pagination"
-
-	"github.com/google/uuid"
+	"lms-cn-api/pkg/recordid"
 )
 
 type Service struct {
@@ -39,7 +38,7 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Wri
 		return Response{}, err
 	}
 	exam := Exam{
-		ID: uuid.NewString(), CourseID: request.CourseID, AuthorID: actor.UserID,
+		ID: recordid.New(), CourseID: request.CourseID, AuthorID: actor.UserID,
 		Title: strings.TrimSpace(request.Title), Description: strings.TrimSpace(request.Description),
 		Status: StatusDraft, StartsAt: request.StartsAt.UTC(), EndsAt: request.EndsAt.UTC(),
 		DurationMinutes: request.DurationMinutes, MaxAttempts: 1,

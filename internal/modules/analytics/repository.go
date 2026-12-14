@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"lms-cn-api/internal/modules/academics"
 )
 
 var ErrExamNotFound = errors.New("exam not found")
@@ -92,10 +93,10 @@ func (r *Repository) StudentDashboardCounts(ctx context.Context, studentID strin
 		query *gorm.DB
 		value *int64
 	}{
-		{r.db.WithContext(ctx).Table("course_students").Where("student_id = ?", studentID), &counts.Courses},
-		{r.db.WithContext(ctx).Table("assignments a").Joins("JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = ?", studentID).Joins("LEFT JOIN assignment_submissions s ON s.assignment_id = a.id AND s.student_id = ?", studentID).Where("a.status = 'published' AND (s.id IS NULL OR s.status = 'returned')").Distinct("a.id"), &counts.PendingAssignments},
-		{r.db.WithContext(ctx).Table("practice_quizzes q").Joins("JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = ?", studentID).Where("q.status = 'published' AND (SELECT COUNT(*) FROM practice_quiz_attempts pa WHERE pa.quiz_id = q.id AND pa.student_id = ?) < q.max_attempts", studentID).Distinct("q.id"), &counts.AvailableQuizzes},
-		{r.db.WithContext(ctx).Table("material_progress mp").Joins("JOIN course_materials m ON m.id = mp.material_id").Joins("JOIN course_students cs ON cs.course_id = m.course_id AND cs.student_id = mp.student_id").Where("mp.student_id = ? AND m.status = 'published'", studentID).Distinct("mp.material_id"), &counts.CompletedMaterials},
+		{r.db.WithContext(ctx).Table("courses c").Where(academics.CurrentStudentCourseAccessSQL("c.id"), studentID), &counts.Courses},
+		{r.db.WithContext(ctx).Table("assignments a").Joins("LEFT JOIN assignment_submissions s ON s.assignment_id = a.id AND s.student_id = ?", studentID).Where("a.status = 'published' AND (s.id IS NULL OR s.status = 'returned') AND "+academics.CurrentStudentCourseAccessSQL("a.course_id"), studentID).Distinct("a.id"), &counts.PendingAssignments},
+		{r.db.WithContext(ctx).Table("practice_quizzes q").Where("q.status = 'published' AND (SELECT COUNT(*) FROM practice_quiz_attempts pa WHERE pa.quiz_id = q.id AND pa.student_id = ?) < q.max_attempts AND "+academics.CurrentStudentCourseAccessSQL("q.course_id"), studentID, studentID).Distinct("q.id"), &counts.AvailableQuizzes},
+		{r.db.WithContext(ctx).Table("material_progress mp").Joins("JOIN course_materials m ON m.id = mp.material_id").Where("mp.student_id = ? AND m.status = 'published' AND "+academics.CurrentStudentCourseAccessSQL("m.course_id"), studentID, studentID).Distinct("mp.material_id"), &counts.CompletedMaterials},
 	}
 	for _, query := range queries {
 		if err := query.query.Count(query.value).Error; err != nil {
@@ -113,17 +114,15 @@ func (r *Repository) StudentDashboardTasks(ctx context.Context, studentID string
 			0 AS count, a.due_at AS attention_at
 		FROM assignments a
 		JOIN courses c ON c.id = a.course_id
-		JOIN course_students cs ON cs.course_id = a.course_id AND cs.student_id = ?
 		LEFT JOIN assignment_submissions s ON s.assignment_id = a.id AND s.student_id = ?
-		WHERE a.status = 'published' AND (s.id IS NULL OR s.status = 'returned')
+		WHERE a.status = 'published' AND (s.id IS NULL OR s.status = 'returned') AND `+academics.CurrentStudentCourseAccessSQL("a.course_id")+`
 		UNION ALL
 		SELECT q.id, 'practice' AS kind, q.title, c.name AS context,
 			CASE WHEN EXISTS (SELECT 1 FROM practice_quiz_attempts open_attempt WHERE open_attempt.quiz_id = q.id AND open_attempt.student_id = ? AND open_attempt.status = 'in_progress') THEN 'in_progress' ELSE 'available' END AS status,
 			0 AS count, q.created_at AS attention_at
 		FROM practice_quizzes q
 		JOIN courses c ON c.id = q.course_id
-		JOIN course_students cs ON cs.course_id = q.course_id AND cs.student_id = ?
-		WHERE q.status = 'published' AND (
+		WHERE q.status = 'published' AND `+academics.CurrentStudentCourseAccessSQL("q.course_id")+` AND (
 			EXISTS (SELECT 1 FROM practice_quiz_attempts open_attempt WHERE open_attempt.quiz_id = q.id AND open_attempt.student_id = ? AND open_attempt.status = 'in_progress')
 			OR (SELECT COUNT(*) FROM practice_quiz_attempts pa WHERE pa.quiz_id = q.id AND pa.student_id = ?) < q.max_attempts
 		)

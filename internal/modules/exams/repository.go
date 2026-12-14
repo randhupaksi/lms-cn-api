@@ -5,11 +5,11 @@ import (
 	"errors"
 	"time"
 
+	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/internal/modules/questions"
-	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
-	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -143,13 +143,13 @@ func (r *Repository) ReplaceQuestions(ctx context.Context, exam Exam, selections
 		}
 		for index, selection := range selections {
 			question := byID[selection.QuestionID]
-			snapshot := ExamQuestion{ID: uuid.NewString(), ExamID: exam.ID, SourceQuestionID: question.ID, SourceVersion: question.Version, Type: question.Type, Stem: question.Stem, Explanation: question.Explanation, Position: uint(index + 1), Points: selection.Points}
+			snapshot := ExamQuestion{ID: recordid.New(), ExamID: exam.ID, SourceQuestionID: question.ID, SourceVersion: question.Version, Type: question.Type, Stem: question.Stem, Explanation: question.Explanation, Position: uint(index + 1), Points: selection.Points}
 			if err := tx.Create(&snapshot).Error; err != nil {
 				return err
 			}
 			options := make([]ExamQuestionOption, len(question.Options))
 			for optionIndex, option := range question.Options {
-				options[optionIndex] = ExamQuestionOption{ID: uuid.NewString(), ExamQuestionID: snapshot.ID, SourceOptionID: option.ID, Content: option.Content, IsCorrect: option.IsCorrect, Position: option.Position}
+				options[optionIndex] = ExamQuestionOption{ID: recordid.New(), ExamQuestionID: snapshot.ID, SourceOptionID: option.ID, Content: option.Content, IsCorrect: option.IsCorrect, Position: option.Position}
 			}
 			if err := tx.Create(&options).Error; err != nil {
 				return err
@@ -169,8 +169,8 @@ func (r *Repository) ReplaceParticipants(ctx context.Context, exam Exam, student
 			return ErrExamLocked
 		}
 		var count int64
-		err := tx.Table("course_students cs").Joins("JOIN users u ON u.id = cs.student_id").
-			Where("cs.course_id = ? AND cs.student_id IN ? AND u.role = ? AND u.status = ?", exam.CourseID, studentIDs, users.RoleStudent, users.StatusActive).Count(&count).Error
+		err := academics.CurrentStudentCourseRoster(tx, exam.CourseID).
+			Where("u.id IN ?", studentIDs).Count(&count).Error
 		if err != nil {
 			return err
 		}

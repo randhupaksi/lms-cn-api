@@ -42,12 +42,12 @@ func TestInsightsCannotSpoofRoleThroughQueryParameters(t *testing.T) {
 	}
 }
 
-func TestInsightCourseScopeUsesAuthenticatedMembership(t *testing.T) {
+func TestInsightCourseScopeUsesAuthenticatedRoster(t *testing.T) {
 	db, err := gorm.Open(mysql.New(mysql.Config{DSN: "synthetic:synthetic@tcp(127.0.0.1:1)/synthetic", SkipInitializeWithVersion: true}), &gorm.Config{DryRun: true, DisableAutomaticPing: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, test := range []struct{ role, contains string }{{"teacher", "scope_member.teacher_id = 'synthetic-id'"}, {"student", "scope_member.student_id = 'synthetic-id'"}, {"invalid", "1 = 0"}, {"admin", "SELECT"}} {
+	for _, test := range []struct{ role, contains string }{{"teacher", "scope_member.teacher_id = 'synthetic-id'"}, {"student", "access_student.id = 'synthetic-id'"}, {"invalid", "1 = 0"}, {"admin", "SELECT"}} {
 		t.Run(test.role, func(t *testing.T) {
 			sql := db.ToSQL(func(tx *gorm.DB) *gorm.DB {
 				return insightCourseScope(tx.Table("exams e"), test.role, "synthetic-id", "e.course_id").Find(&[]struct{ ID string }{})

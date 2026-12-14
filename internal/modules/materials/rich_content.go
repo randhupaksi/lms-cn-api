@@ -5,6 +5,8 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+
+	"lms-cn-api/pkg/recordid"
 )
 
 const maxRichContentBytes = 100 << 10
@@ -138,10 +140,14 @@ func validateNodeAttrs(typeName string, attrs map[string]any, state *richContent
 			}
 		case "attachmentId":
 			id, ok := value.(string)
-			if !ok || len(id) != 36 {
+			if !ok {
 				return errors.New("lampiran gambar materi tidak valid")
 			}
-			state.images[id] = struct{}{}
+			compact, err := recordid.Normalize(id)
+			if err != nil {
+				return errors.New("lampiran gambar materi tidak valid")
+			}
+			state.images[compact] = struct{}{}
 		case "alt", "caption":
 			text, ok := value.(string)
 			if !ok || len(text) > 500 {
@@ -152,6 +158,47 @@ func validateNodeAttrs(typeName string, attrs map[string]any, state *richContent
 	if typeName == "materialImage" {
 		if _, exists := attrs["attachmentId"]; !exists {
 			return errors.New("gambar materi harus menggunakan lampiran yang diunggah")
+		}
+	}
+	return nil
+}
+
+func compactRichContentAttachmentIDs(raw json.RawMessage) (json.RawMessage, error) {
+	var document any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		return nil, err
+	}
+	if err := normalizeAttachmentIDs(document); err != nil {
+		return nil, err
+	}
+	return json.Marshal(document)
+}
+
+func normalizeAttachmentIDs(value any) error {
+	switch item := value.(type) {
+	case map[string]any:
+		for key, child := range item {
+			if key == "attachmentId" {
+				id, ok := child.(string)
+				if !ok {
+					return errors.New("lampiran gambar materi tidak valid")
+				}
+				compact, err := recordid.Normalize(id)
+				if err != nil {
+					return err
+				}
+				item[key] = compact
+				continue
+			}
+			if err := normalizeAttachmentIDs(child); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, child := range item {
+			if err := normalizeAttachmentIDs(child); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

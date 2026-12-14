@@ -154,7 +154,7 @@ func (r *Repository) ListPaged(ctx context.Context, courseID, role, userID strin
 	case "teacher", "curriculum":
 		query = query.Joins("JOIN course_teachers ct ON ct.course_id = m.course_id AND ct.teacher_id = ?", userID)
 	case "student":
-		query = query.Joins("JOIN course_students cs ON cs.course_id = m.course_id AND cs.student_id = ?", userID).
+		query = query.Where(academics.CurrentStudentCourseAccessSQL("m.course_id"), userID).
 			Select("m.*, c.name AS course_name, mp.completed_at").
 			Joins("LEFT JOIN material_progress mp ON mp.material_id = m.id AND mp.student_id = ?", userID).
 			Where("m.status = ?", StatusPublished)

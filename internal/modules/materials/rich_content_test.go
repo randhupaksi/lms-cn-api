@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+
+	"lms-cn-api/pkg/recordid"
 )
 
 func TestValidateRichContentAcceptsStructuredLesson(t *testing.T) {
@@ -12,8 +14,13 @@ func TestValidateRichContentAcceptsStructuredLesson(t *testing.T) {
 	if err != nil {
 		t.Fatalf("validateRichContent() error = %v", err)
 	}
-	if len(images) != 1 || images[0] != "12345678-1234-1234-1234-123456789abc" {
+	expected, _ := recordid.FromUUID("12345678-1234-1234-1234-123456789abc")
+	if len(images) != 1 || images[0] != expected {
 		t.Fatalf("image references = %#v", images)
+	}
+	compacted, err := compactRichContentAttachmentIDs(raw)
+	if err != nil || !strings.Contains(string(compacted), expected) {
+		t.Fatalf("legacy image reference was not compacted: %s (%v)", compacted, err)
 	}
 }
 
