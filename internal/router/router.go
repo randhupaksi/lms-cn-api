@@ -23,7 +23,9 @@ import (
 	"lms-cn-api/internal/modules/practice"
 	"lms-cn-api/internal/modules/questions"
 	"lms-cn-api/internal/modules/results"
+	"lms-cn-api/internal/modules/schedules"
 	"lms-cn-api/internal/modules/users"
+	"lms-cn-api/pkg/request"
 	"lms-cn-api/pkg/response"
 
 	"github.com/gin-contrib/gzip"
@@ -44,7 +46,7 @@ func New(cfg *config.Config, db *gorm.DB) (*Engine, error) {
 	if err := engine.SetTrustedProxies(cfg.TrustedProxies); err != nil {
 		return nil, fmt.Errorf("configure trusted proxy addresses: %w", err)
 	}
-	engine.Use(middleware.RequestID(), middleware.RequestLogger(), middleware.SecurityHeaders(cfg.AppEnv == "production"), middleware.CORS(cfg.AllowedOrigins), gzip.Gzip(gzip.DefaultCompression), middleware.Recover())
+	engine.Use(middleware.RequestID(), middleware.RequestLogger(), middleware.SecurityHeaders(cfg.AppEnv == "production"), middleware.CORS(cfg.AllowedOrigins), request.NormalizeRecordIDQuery(), gzip.Gzip(gzip.DefaultCompression), middleware.Recover())
 
 	auditService := audit.NewService(db)
 	usersRepository := users.NewRepository(db)
@@ -56,6 +58,7 @@ func New(cfg *config.Config, db *gorm.DB) (*Engine, error) {
 	authHandler := auth.NewHandler(authService, cfg)
 
 	academicsService := academics.NewService(academics.NewRepository(db), auditService)
+	scheduleService := schedules.NewService(schedules.NewRepository(db), auditService)
 	questionsService := questions.NewService(questions.NewRepository(db), academicsService, auditService)
 	examsService := exams.NewService(exams.NewRepository(db), academicsService, auditService)
 	attemptsService := attempts.NewService(attempts.NewRepository(db), grading.DefaultCalculator{})
@@ -89,6 +92,10 @@ func New(cfg *config.Config, db *gorm.DB) (*Engine, error) {
 	adminUsers.Use(middleware.RequireRoles(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleAdmin)))
 	users.NewHandler(usersService).RegisterRoutes(adminUsers)
 	academics.NewHandler(academicsService).RegisterRoutes(protected)
+	scheduleHandler := schedules.NewHandler(scheduleService)
+	academicManagers := protected.Group("/schedules")
+	academicManagers.Use(middleware.RequireRoles(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin)))
+	scheduleHandler.RegisterManagementRoutes(academicManagers)
 	questions.NewHandler(questionsService).RegisterRoutes(protected.Group("/questions"))
 	exams.NewHandler(examsService).RegisterRoutes(protected.Group("/exams"))
 	materials.NewHandler(materialsService).RegisterRoutes(protected.Group("/materials"))
@@ -103,6 +110,9 @@ func New(cfg *config.Config, db *gorm.DB) (*Engine, error) {
 	student.Use(middleware.RequireRoles(string(users.RoleStudent)))
 	attempts.NewHandler(attemptsService).RegisterRoutes(student)
 	results.NewHandler(resultsService).RegisterStudentRoutes(student.Group("/results"))
+	teacherSchedules := protected.Group("/teacher")
+	teacherSchedules.Use(middleware.RequireRoles(string(users.RoleTeacher)))
+	scheduleHandler.RegisterTeacherRoutes(teacherSchedules)
 
 	staffResults := protected.Group("/results")
 	staffResults.Use(middleware.RequireRoles(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin), string(users.RoleTeacher)))
