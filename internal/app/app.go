@@ -35,7 +35,7 @@ func New() (*Server, error) {
 		return nil, fmt.Errorf("run database migrations: %w", err)
 	}
 	if cfg.SeedDemoData {
-		if err := database.SeedDemoData(context.Background(), connection.GORM); err != nil {
+		if err := database.SeedDemoData(context.Background(), connection.GORM, cfg.DemoSeedPassword); err != nil {
 			_ = connection.Close()
 			return nil, fmt.Errorf("seed demo data: %w", err)
 		}

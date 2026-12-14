@@ -13,87 +13,99 @@ import (
 )
 
 type demoUserDefinition struct {
-	suffix      int
-	identifier  string
-	fullName    string
-	role        users.Role
-	previousIDs []string
+	suffix           int
+	identifier       string
+	fullName         string
+	role             users.Role
+	previousIDs      []string
+	previousFullName []string
 }
 
-func seedDemoUsers(tx *gorm.DB) (demoDataset, error) {
-	passwordHash, err := bcrypt.GenerateFromPassword([]byte(demoPassword), bcrypt.DefaultCost)
+func seedDemoUsers(tx *gorm.DB, localPassword string) (demoDataset, error) {
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(localPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return demoDataset{}, fmt.Errorf("hash demo password: %w", err)
 	}
 
-	definitions := []demoUserDefinition{
-		{suffix: 1, identifier: "admin", fullName: "Admin Akademik Citra Negara", role: users.RoleAdmin},
-		{suffix: 2, identifier: "rina.maharani", fullName: "Rina Maharani, S.Kom.", role: users.RoleTeacher, previousIDs: []string{"teacher"}},
-		{suffix: 3, identifier: "adi.pratama", fullName: "Adi Pratama, S.Pd.", role: users.RoleTeacher, previousIDs: []string{"teacher.adi"}},
-		{suffix: 4, identifier: "sari.wulandari", fullName: "Sari Wulandari, S.Pd.", role: users.RoleTeacher},
-		{suffix: 5, identifier: "budi.santoso", fullName: "Budi Santoso, S.Pd.", role: users.RoleTeacher},
-	}
-	studentDefinitions := []demoUserDefinition{
-		{suffix: 10, identifier: "randhu.paksi", fullName: "Randhu Paksi Membumi", role: users.RoleStudent, previousIDs: []string{"student", "nadia.lestari"}},
-		{suffix: 11, identifier: "andi.saputra", fullName: "Andi Saputra", role: users.RoleStudent, previousIDs: []string{"student.andi"}},
-		{suffix: 12, identifier: "salsa.nuraini", fullName: "Salsa Nuraini", role: users.RoleStudent, previousIDs: []string{"student.salsa"}},
-		{suffix: 13, identifier: "bagas.ramadhan", fullName: "Bagas Ramadhan", role: users.RoleStudent, previousIDs: []string{"student.bagas"}},
-		{suffix: 14, identifier: "dimas.kurniawan", fullName: "Dimas Kurniawan", role: users.RoleStudent, previousIDs: []string{"student.dimas"}},
-		{suffix: 15, identifier: "zahra.aisyah", fullName: "Zahra Aisyah Putri", role: users.RoleStudent},
-		{suffix: 16, identifier: "raka.pratama", fullName: "Raka Pratama", role: users.RoleStudent},
-		{suffix: 17, identifier: "putri.anggraini", fullName: "Putri Anggraini", role: users.RoleStudent},
-		{suffix: 18, identifier: "fajar.hidayat", fullName: "Fajar Hidayat", role: users.RoleStudent},
-		{suffix: 19, identifier: "intan.permatasari", fullName: "Intan Permatasari", role: users.RoleStudent},
-		{suffix: 20, identifier: "reza.maulana", fullName: "Reza Maulana", role: users.RoleStudent},
-		{suffix: 21, identifier: "citra.lestari", fullName: "Citra Lestari", role: users.RoleStudent},
-		{suffix: 22, identifier: "dewi.anggraini", fullName: "Dewi Anggraini", role: users.RoleStudent},
-		{suffix: 23, identifier: "farhan.akbar", fullName: "Farhan Akbar", role: users.RoleStudent},
-		{suffix: 24, identifier: "maya.safitri", fullName: "Maya Safitri", role: users.RoleStudent},
-		{suffix: 25, identifier: "ilham.fauzi", fullName: "Ilham Fauzi", role: users.RoleStudent},
-		{suffix: 26, identifier: "nabila.putri", fullName: "Nabila Putri", role: users.RoleStudent},
-		{suffix: 27, identifier: "yusuf.ramadhan", fullName: "Yusuf Ramadhan", role: users.RoleStudent},
-	}
-
-	seededUsers := make([]users.User, 0, len(definitions)+len(studentDefinitions))
-	for _, definition := range append(definitions, studentDefinitions...) {
+	definitions := demoUserDefinitions()
+	seededBySuffix := make(map[int]users.User, len(definitions))
+	for _, definition := range definitions {
 		seeded, seedErr := seedDemoUser(tx, definition, string(passwordHash))
 		if seedErr != nil {
 			return demoDataset{}, fmt.Errorf("seed account %d: %w", definition.suffix, seedErr)
 		}
-		seededUsers = append(seededUsers, seeded)
+		seededBySuffix[definition.suffix] = seeded
 	}
 
 	dataset := demoDataset{
-		admin:    seededUsers[0],
-		teachers: append([]users.User(nil), seededUsers[1:5]...),
-		students: make([]demoStudent, 0, len(studentDefinitions)),
+		admin:      seededBySuffix[1],
+		superadmin: seededBySuffix[6],
+		teachers:   make([]users.User, 0, 6),
+		students:   make([]demoStudent, 0, len(demoStudentDefinitions())),
 	}
-	for index, student := range seededUsers[5:] {
+	for _, suffix := range []int{2, 3, 4, 5, 8, 31} {
+		dataset.teachers = append(dataset.teachers, seededBySuffix[suffix])
+	}
+	for index, definition := range demoStudentDefinitions() {
+		classIndex, classNumber := demoStudentPlacement(index)
 		dataset.students = append(dataset.students, demoStudent{
-			user:        student,
-			classIndex:  index / 6,
-			classNumber: index % 6,
+			user:        seededBySuffix[definition.suffix],
+			classIndex:  classIndex,
+			classNumber: classNumber,
 		})
 	}
-	dataset.superadmin, err = seedDemoUser(tx, demoUserDefinition{suffix: 6, identifier: "arif.wicaksana", fullName: "Arif Wicaksana, M.Pd.", role: users.RoleSuperadmin}, string(passwordHash))
-	if err != nil {
-		return demoDataset{}, err
-	}
-	for _, definition := range []demoUserDefinition{
-		{suffix: 7, identifier: "dewi.kusuma", fullName: "Dewi Kusuma, S.Kom.", role: users.RoleAdmin},
-		{suffix: 8, identifier: "nanda.prasetyo", fullName: "Nanda Prasetyo, S.Pd.", role: users.RoleTeacher},
-		{suffix: 9, identifier: "alya.ramadhani", fullName: "Alya Ramadhani", role: users.RoleStudent},
-		{suffix: 28, identifier: "kepala.sekolah", fullName: "Kepala Sekolah Citra Negara", role: users.RolePrincipal},
-		{suffix: 29, identifier: "kurikulum", fullName: "Guru Kurikulum Citra Negara", role: users.RoleCurriculum},
-		{suffix: 30, identifier: "superadmin", fullName: "Pengelola Sistem Citra Negara", role: users.RoleSuperadmin},
-		{suffix: 31, identifier: "guru", fullName: "Guru Citra Negara", role: users.RoleTeacher},
-		{suffix: 32, identifier: "siswa", fullName: "Siswa Citra Negara", role: users.RoleStudent},
-	} {
-		if _, err = seedDemoUser(tx, definition, string(passwordHash)); err != nil {
-			return demoDataset{}, err
-		}
-	}
 	return dataset, nil
+}
+
+func demoUserDefinitions() []demoUserDefinition {
+	definitions := []demoUserDefinition{
+		{suffix: 1, identifier: "admin", fullName: "Admin Akademik Citra Negara", role: users.RoleAdmin, previousFullName: []string{"Admin Akademik Demo"}},
+		{suffix: 2, identifier: "guru.01", fullName: "Rina Maharani", role: users.RoleTeacher, previousIDs: []string{"demo.guru.01", "teacher", "rina.maharani"}, previousFullName: []string{"Guru Demo 01"}},
+		{suffix: 3, identifier: "guru.02", fullName: "Adi Pratama", role: users.RoleTeacher, previousIDs: []string{"demo.guru.02", "teacher.adi", "adi.pratama"}, previousFullName: []string{"Guru Demo 02"}},
+		{suffix: 4, identifier: "guru.03", fullName: "Sari Wulandari", role: users.RoleTeacher, previousIDs: []string{"demo.guru.03", "sari.wulandari"}, previousFullName: []string{"Guru Demo 03"}},
+		{suffix: 5, identifier: "guru.04", fullName: "Budi Santoso", role: users.RoleTeacher, previousIDs: []string{"demo.guru.04", "budi.santoso"}, previousFullName: []string{"Guru Demo 04"}},
+		{suffix: 6, identifier: "superadmin.01", fullName: "Arif Wicaksana", role: users.RoleSuperadmin, previousIDs: []string{"demo.superadmin.01", "arif.wicaksana"}, previousFullName: []string{"Superadmin Demo 01"}},
+		{suffix: 7, identifier: "admin.02", fullName: "Dewi Kusuma", role: users.RoleAdmin, previousIDs: []string{"demo.admin.02", "dewi.kusuma"}, previousFullName: []string{"Admin Demo 02"}},
+		{suffix: 8, identifier: "guru.05", fullName: "Nanda Prasetyo", role: users.RoleTeacher, previousIDs: []string{"demo.guru.05", "nanda.prasetyo"}, previousFullName: []string{"Guru Demo 05"}},
+		{suffix: 28, identifier: "kepala.sekolah", fullName: "Kepala Sekolah Citra Negara", role: users.RolePrincipal, previousFullName: []string{"Kepala Sekolah Demo"}},
+		{suffix: 29, identifier: "kurikulum", fullName: "Petugas Kurikulum", role: users.RoleCurriculum, previousFullName: []string{"Petugas Kurikulum Demo"}},
+		{suffix: 30, identifier: "superadmin", fullName: "Superadmin Citra Negara", role: users.RoleSuperadmin, previousFullName: []string{"Superadmin Demo 02"}},
+		{suffix: 31, identifier: "guru.06", fullName: "Guru 06", role: users.RoleTeacher, previousIDs: []string{"demo.guru.06", "guru"}, previousFullName: []string{"Guru Demo 06"}},
+	}
+	return append(definitions, demoStudentDefinitions()...)
+}
+
+func demoStudentDefinitions() []demoUserDefinition {
+	previous := map[int][]string{
+		10: {"student", "nadia.lestari", "randhu.paksi"},
+		11: {"student.andi", "andi.saputra"},
+		12: {"student.salsa", "salsa.nuraini"},
+		13: {"student.bagas", "bagas.ramadhan"},
+		14: {"student.dimas", "dimas.kurniawan"},
+		15: {"zahra.aisyah"}, 16: {"raka.pratama"}, 17: {"putri.anggraini"},
+		18: {"fajar.hidayat"}, 19: {"intan.permatasari"}, 20: {"reza.maulana"},
+		21: {"citra.lestari"}, 22: {"dewi.anggraini"}, 23: {"farhan.akbar"},
+		24: {"maya.safitri"}, 25: {"ilham.fauzi"}, 26: {"nabila.putri"},
+		27: {"yusuf.ramadhan"}, 32: {"siswa"}, 9: {"alya.ramadhani"},
+	}
+	definitions := make([]demoUserDefinition, 0, 27)
+	for index := 1; index <= 27; index++ {
+		suffix := 9 + index
+		if index == 19 {
+			suffix = 32
+		} else if index == 20 {
+			suffix = 9
+		} else if index >= 21 {
+			suffix = 19 + index
+		}
+		definitions = append(definitions, demoUserDefinition{
+			suffix: suffix, identifier: fmt.Sprintf("siswa.%02d", index),
+			fullName: fmt.Sprintf("Siswa %02d", index), role: users.RoleStudent,
+			previousIDs:      append([]string{fmt.Sprintf("demo.siswa.%02d", index)}, previous[suffix]...),
+			previousFullName: []string{fmt.Sprintf("Siswa Demo %02d", index)},
+		})
+	}
+	return definitions
 }
 
 func seedDemoUser(tx *gorm.DB, definition demoUserDefinition, passwordHash string) (users.User, error) {
@@ -105,38 +117,50 @@ func seedDemoUser(tx *gorm.DB, definition demoUserDefinition, passwordHash strin
 	}
 	if err == nil {
 		// Preserve account governance and changed credentials across development restarts.
-		legacyIdentity := false
+		legacyIdentifier := false
 		for _, previousID := range definition.previousIDs {
-			legacyIdentity = legacyIdentity || existing.Identifier == previousID
+			legacyIdentifier = legacyIdentifier || existing.Identifier == previousID
 		}
-		if !legacyIdentity {
+		legacyName := false
+		for _, previousName := range definition.previousFullName {
+			legacyName = legacyName || existing.FullName == previousName
+		}
+		if !legacyIdentifier && !legacyName {
 			return existing, nil
 		}
-		var conflicting users.User
-		conflictErr := tx.Where("identifier = ? AND id <> ?", definition.identifier, id).First(&conflicting).Error
-		if conflictErr == nil {
-			return users.User{}, fmt.Errorf("demo login identifier %q is already in use", definition.identifier)
+		updates := make(map[string]any, 2)
+		if legacyIdentifier && existing.Identifier != definition.identifier {
+			var conflicting users.User
+			conflictErr := tx.Where("identifier = ? AND id <> ?", definition.identifier, id).First(&conflicting).Error
+			if conflictErr == nil {
+				return users.User{}, fmt.Errorf("seed login identifier %q is already in use", definition.identifier)
+			}
+			if !errors.Is(conflictErr, gorm.ErrRecordNotFound) {
+				return users.User{}, conflictErr
+			}
+			updates["identifier"] = definition.identifier
 		}
-		if !errors.Is(conflictErr, gorm.ErrRecordNotFound) {
-			return users.User{}, conflictErr
+		if legacyName {
+			updates["full_name"] = definition.fullName
 		}
-
-		updates := map[string]any{
-			"identifier": definition.identifier,
-			"full_name":  definition.fullName,
+		if len(updates) > 0 {
+			if updateErr := tx.Model(&existing).Updates(updates).Error; updateErr != nil {
+				return users.User{}, updateErr
+			}
 		}
-		if updateErr := tx.Model(&existing).Updates(updates).Error; updateErr != nil {
-			return users.User{}, updateErr
+		if legacyIdentifier {
+			existing.Identifier = definition.identifier
 		}
-		existing.Identifier = definition.identifier
-		existing.FullName = definition.fullName
+		if legacyName {
+			existing.FullName = definition.fullName
+		}
 		return existing, nil
 	}
 
 	var conflicting users.User
 	conflictErr := tx.Where("identifier = ?", definition.identifier).First(&conflicting).Error
 	if conflictErr == nil {
-		return users.User{}, fmt.Errorf("demo login identifier %q is already in use", definition.identifier)
+		return users.User{}, fmt.Errorf("seed login identifier %q is already in use", definition.identifier)
 	}
 	if !errors.Is(conflictErr, gorm.ErrRecordNotFound) {
 		return users.User{}, conflictErr
@@ -174,24 +198,25 @@ func seedDemoAcademics(tx *gorm.DB, dataset *demoDataset, now time.Time) error {
 		return fmt.Errorf("academic year: %w", err)
 	}
 
-	dataset.classes = []academics.ClassGroup{
-		{ID: seedID(101), AcademicYearID: dataset.year.ID, Name: "XII RPL 1", GradeLevel: 12},
-		{ID: seedID(102), AcademicYearID: dataset.year.ID, Name: "XII RPL 2", GradeLevel: 12},
-		{ID: seedID(103), AcademicYearID: dataset.year.ID, Name: "XI RPL 1", GradeLevel: 11},
-	}
+	dataset.classes = demoClassGroups(dataset.year.ID)
 	for index := range dataset.classes {
 		if err := seedRecord(tx, &dataset.classes[index]); err != nil {
 			return fmt.Errorf("class group %s: %w", dataset.classes[index].Name, err)
 		}
 	}
-
-	dataset.subjects = []academics.Subject{
-		{ID: seedID(110), Code: "PWEB", Name: "Pemrograman Web"},
-		{ID: seedID(111), Code: "MTK", Name: "Matematika Terapan"},
-		{ID: seedID(112), Code: "BIN", Name: "Bahasa Indonesia"},
-		{ID: seedID(113), Code: "BD", Name: "Basis Data"},
-		{ID: seedID(114), Code: "BING", Name: "Bahasa Inggris"},
+	for index := range dataset.students {
+		student := &dataset.students[index]
+		if student.user.ClassGroupID != nil {
+			continue
+		}
+		classGroupID := dataset.classes[student.classIndex].ID
+		if err := tx.Model(&users.User{}).Where("id = ? AND class_group_id IS NULL", student.user.ID).Update("class_group_id", classGroupID).Error; err != nil {
+			return fmt.Errorf("place student %s: %w", student.user.Identifier, err)
+		}
+		student.user.ClassGroupID = &classGroupID
 	}
+
+	dataset.subjects = demoSubjectDefinitions()
 	for index := range dataset.subjects {
 		if err := seedRecord(tx, &dataset.subjects[index]); err != nil {
 			return fmt.Errorf("subject %s: %w", dataset.subjects[index].Code, err)
@@ -214,6 +239,12 @@ func seedDemoAcademics(tx *gorm.DB, dataset *demoDataset, now time.Time) error {
 		{id: 126, classIndex: 2, subjectIndex: 0, teacherIndexes: []int{3}},
 		{id: 127, classIndex: 2, subjectIndex: 3, teacherIndexes: []int{3}},
 		{id: 128, classIndex: 2, subjectIndex: 4, teacherIndexes: []int{0}},
+		{id: 129, classIndex: 3, subjectIndex: 0, teacherIndexes: []int{0, 1}},
+		{id: 130, classIndex: 4, subjectIndex: 5, teacherIndexes: []int{3}},
+		{id: 131, classIndex: 5, subjectIndex: 6, teacherIndexes: []int{2}},
+		{id: 132, classIndex: 6, subjectIndex: 7, teacherIndexes: []int{4}},
+		{id: 133, classIndex: 7, subjectIndex: 8, teacherIndexes: []int{5}},
+		{id: 134, classIndex: 8, subjectIndex: 9, teacherIndexes: []int{0}},
 	}
 	dataset.courses = make([]demoCourse, 0, len(courseDefinitions))
 	for index, definition := range courseDefinitions {
@@ -240,16 +271,54 @@ func seedDemoAcademics(tx *gorm.DB, dataset *demoDataset, now time.Time) error {
 			}
 		}
 		for _, student := range dataset.students {
-			if student.classIndex != definition.classIndex {
+			if student.classIndex != definition.classIndex || student.user.Status != users.StatusActive || student.user.Role != users.RoleStudent || student.user.ClassGroupID == nil || *student.user.ClassGroupID != classGroup.ID {
 				continue
 			}
 			seededCourse.students = append(seededCourse.students, student)
-			membership := academics.CourseStudent{CourseID: course.ID, StudentID: student.user.ID, EnrolledAt: now.AddDate(0, -2, 0)}
-			if err := seedRecord(tx, &membership); err != nil {
-				return fmt.Errorf("student enrollment in %s: %w", course.Name, err)
-			}
 		}
 		dataset.courses = append(dataset.courses, seededCourse)
 	}
 	return nil
+}
+
+func demoSubjectDefinitions() []academics.Subject {
+	return []academics.Subject{
+		{ID: seedID(110), Code: "PWEB", Name: "Pemrograman Web"},
+		{ID: seedID(111), Code: "MTK", Name: "Matematika Terapan"},
+		{ID: seedID(112), Code: "BIN", Name: "Bahasa Indonesia"},
+		{ID: seedID(113), Code: "BD", Name: "Basis Data"},
+		{ID: seedID(114), Code: "BING", Name: "Bahasa Inggris"},
+		{ID: seedID(115), Code: "JAR", Name: "Dasar Jaringan Digital"},
+		{ID: seedID(116), Code: "DKV", Name: "Desain Visual Digital"},
+		{ID: seedID(117), Code: "PM", Name: "Pemasaran Digital"},
+		{ID: seedID(118), Code: "MPLB", Name: "Administrasi Bisnis"},
+		{ID: seedID(119), Code: "PH", Name: "Layanan Perhotelan"},
+	}
+}
+
+func demoClassGroups(academicYearID string) []academics.ClassGroup {
+	return []academics.ClassGroup{
+		{ID: seedID(101), AcademicYearID: academicYearID, Name: "XII PPLG 1", GradeLevel: 12},
+		{ID: seedID(102), AcademicYearID: academicYearID, Name: "XII PPLG 2", GradeLevel: 12},
+		{ID: seedID(103), AcademicYearID: academicYearID, Name: "XI PPLG 1", GradeLevel: 11},
+		{ID: seedID(104), AcademicYearID: academicYearID, Name: "X PPLG 1", GradeLevel: 10},
+		{ID: seedID(105), AcademicYearID: academicYearID, Name: "X TJKT 1", GradeLevel: 10},
+		{ID: seedID(106), AcademicYearID: academicYearID, Name: "X DKV 1", GradeLevel: 10},
+		{ID: seedID(107), AcademicYearID: academicYearID, Name: "X PM 1", GradeLevel: 10},
+		{ID: seedID(108), AcademicYearID: academicYearID, Name: "X MPLB 1", GradeLevel: 10},
+		{ID: seedID(109), AcademicYearID: academicYearID, Name: "X PH 1", GradeLevel: 10},
+	}
+}
+
+func demoStudentPlacement(index int) (classIndex, classNumber int) {
+	switch {
+	case index < 5:
+		return 0, index
+	case index < 7:
+		return 1, index - 5
+	case index < 9:
+		return 2, index - 7
+	default:
+		return 3 + (index-9)/3, (index - 9) % 3
+	}
 }

@@ -35,7 +35,7 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	tx := db.Begin()
 	defer tx.Rollback()
 	// The first seed stands in for an earlier development start.
-	if err := SeedDemoData(context.Background(), tx); err != nil {
+	if err := SeedDemoData(context.Background(), tx, "Synthetic-demo-password"); err != nil {
 		t.Fatalf("initial seed failed: %v", err)
 	}
 	var beforeCount int64
@@ -43,6 +43,13 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	hash, _ := bcrypt.GenerateFromPassword([]byte("Synthetic-restart-fixture"), bcrypt.MinCost)
 	if err := tx.Model(&users.User{}).Where("id=?", seedID(1)).Updates(map[string]any{"identifier": "fixture.renamed.operator", "full_name": "Fictional Renamed Operator", "status": "inactive", "role": "teacher", "password_hash": string(hash), "must_change_password": true}).Error; err != nil {
 		t.Fatal("account fixture failed")
+	}
+	legacyHash, _ := bcrypt.GenerateFromPassword([]byte("Synthetic-legacy-fixture"), bcrypt.MinCost)
+	if err := tx.Model(&users.User{}).Where("id=?", seedID(2)).Updates(map[string]any{
+		"identifier": "demo.guru.01", "full_name": "Guru Demo 01", "status": "inactive",
+		"password_hash": string(legacyHash), "must_change_password": true,
+	}).Error; err != nil {
+		t.Fatal("legacy account fixture failed")
 	}
 	// Schedule requests have no API any more, but an approved record from an
 	// earlier release must keep deciding that exam's demo schedule.
@@ -65,7 +72,7 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("legacy schedule fixture failed: %v", err)
 	}
-	if err := SeedDemoData(context.Background(), tx); err != nil {
+	if err := SeedDemoData(context.Background(), tx, "Synthetic-demo-password"); err != nil {
 		t.Fatalf("restart seed failed: %v", err)
 	}
 	var schedule struct{ StartsAt time.Time }
@@ -82,6 +89,13 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	}
 	if account.Identifier != "fixture.renamed.operator" || account.Status != users.StatusInactive || account.Role != users.RoleTeacher || account.PasswordHash != string(hash) || !account.MustChangePassword {
 		t.Fatal("governed account was reset")
+	}
+	var renamedAccount users.User
+	if err := tx.First(&renamedAccount, "id=?", seedID(2)).Error; err != nil {
+		t.Fatal("legacy seeded account disappeared")
+	}
+	if renamedAccount.Identifier != "guru.01" || renamedAccount.FullName != "Rina Maharani" || renamedAccount.Status != users.StatusInactive || renamedAccount.PasswordHash != string(legacyHash) || !renamedAccount.MustChangePassword {
+		t.Fatal("legacy seed labels were not refreshed while account governance was preserved")
 	}
 	var afterCount int64
 	tx.Model(&users.User{}).Count(&afterCount)

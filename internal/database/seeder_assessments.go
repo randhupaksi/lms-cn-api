@@ -100,6 +100,46 @@ func demoQuestionsForSubject(code string) []demoQuestionDefinition {
 			{"Choose the correct connector: “We reviewed the draft ___ we sent it to the teacher.”", "Grammar", []string{"conjunction", "sequence"}, []string{"before", "because", "although", "unless"}, 0},
 			{"A short text that retells events in the order they happened is a...", "Reading", []string{"text-type", "narrative"}, []string{"procedure", "recount", "advertisement", "report"}, 1},
 		}
+	case "JAR":
+		return []demoQuestionDefinition{
+			{"Perangkat yang meneruskan paket data antarjaringan disebut...", "Jaringan Dasar", []string{"router", "perangkat"}, []string{"switch", "router", "access point", "repeater"}, 1},
+			{"Alamat IP digunakan untuk...", "Alamat Jaringan", []string{"ip-address", "host"}, []string{"mengenali perangkat pada jaringan", "mengatur warna kabel", "mengganti nama aplikasi", "mengompres gambar"}, 0},
+			{"Perangkat yang menghubungkan beberapa perangkat dalam satu LAN adalah...", "Perangkat LAN", []string{"lan", "switch"}, []string{"switch", "printer", "scanner", "proyektor"}, 0},
+			{"Tujuan menguji konektivitas sebelum konfigurasi dilanjutkan adalah...", "Troubleshooting", []string{"diagnosis", "koneksi"}, []string{"menemukan titik gangguan lebih awal", "menghapus alamat jaringan", "mengganti semua perangkat", "menonaktifkan dokumentasi"}, 0},
+			{"Catatan topologi membantu tim untuk...", "Dokumentasi", []string{"topologi", "jaringan"}, []string{"memahami hubungan perangkat dan jalur koneksi", "menambah latensi", "menghapus konfigurasi", "membatasi akses listrik"}, 0},
+		}
+	case "DKV":
+		return []demoQuestionDefinition{
+			{"Kontras pada desain membantu pembaca untuk...", "Prinsip Visual", []string{"kontras", "hierarki"}, []string{"membedakan tingkat informasi", "menyamakan semua elemen", "menghilangkan fokus", "memperpanjang teks"}, 0},
+			{"Sebelum membuat poster, desainer sebaiknya menentukan...", "Perencanaan Karya", []string{"brief", "audiens"}, []string{"tujuan dan audiens karya", "ukuran file akhir saja", "jumlah font sebanyak mungkin", "warna tanpa konteks"}, 0},
+			{"Ruang kosong dalam komposisi berfungsi untuk...", "Komposisi", []string{"ruang", "layout"}, []string{"memberi jeda dan membantu fokus", "mengurangi keterbacaan", "mengisi semua bidang", "menghapus hirarki"}, 0},
+			{"Resolusi gambar perlu dipilih sesuai...", "Produksi Digital", []string{"resolusi", "media"}, []string{"ukuran dan media keluaran", "nama folder", "jumlah warna saja", "jenis keyboard"}, 0},
+			{"Umpan balik desain paling berguna jika merujuk pada...", "Evaluasi Karya", []string{"feedback", "desain"}, []string{"tujuan, keterbacaan, dan brief", "selera tanpa alasan", "jumlah layer", "waktu ekspor saja"}, 0},
+		}
+	case "PM":
+		return []demoQuestionDefinition{
+			{"Sebelum memilih kanal promosi, pemasar perlu memahami...", "Riset Pasar", []string{"audiens", "kanal"}, []string{"kebutuhan dan kebiasaan audiens", "warna logo saja", "jumlah unggahan pesaing saja", "nama aplikasi"}, 0},
+			{"Ajakan bertindak pada materi promosi bertujuan untuk...", "Promosi Digital", []string{"cta", "konversi"}, []string{"memberi langkah berikutnya yang jelas", "mengganti informasi produk", "menyembunyikan harga", "menghapus target"}, 0},
+			{"Data penjualan per periode dapat membantu melihat...", "Analisis Penjualan", []string{"data", "tren"}, []string{"perubahan dan pola permintaan", "warna kemasan saja", "jumlah staf tanpa konteks", "alamat toko pesaing"}, 0},
+			{"Deskripsi produk yang baik seharusnya...", "Layanan Pelanggan", []string{"produk", "informasi"}, []string{"akurat, ringkas, dan menjawab kebutuhan pembeli", "menjanjikan hal yang tidak tersedia", "menghilangkan spesifikasi", "memakai istilah tanpa penjelasan"}, 0},
+			{"Evaluasi promosi dilakukan dengan membandingkan...", "Evaluasi Promosi", []string{"metrik", "tujuan"}, []string{"hasil dengan tujuan dan metrik yang dipilih", "warna dengan ukuran layar", "jumlah file dengan jam kerja", "nama produk dengan tanggal"}, 0},
+		}
+	case "MPLB":
+		return []demoQuestionDefinition{
+			{"Dokumen masuk sebaiknya dicatat agar...", "Administrasi", []string{"arsip", "pencatatan"}, []string{"status dan tindak lanjutnya mudah dilacak", "nomor dokumen hilang", "lampiran terhapus", "akses tidak dapat diatur"}, 0},
+			{"Saat menyusun agenda rapat, informasi penting mencakup...", "Komunikasi Bisnis", []string{"agenda", "rapat"}, []string{"tujuan, waktu, peserta, dan pokok bahasan", "warna ruang saja", "nama file tanpa tanggal", "jumlah kursi tanpa kebutuhan"}, 0},
+			{"Arsip yang disimpan dengan indeks membantu...", "Pengelolaan Arsip", []string{"indeks", "dokumen"}, []string{"menemukan dokumen kembali secara teratur", "menggandakan dokumen", "menghapus metadata", "membatasi pencarian"}, 0},
+			{"Pesan layanan yang profesional sebaiknya...", "Layanan Bisnis", []string{"layanan", "komunikasi"}, []string{"jelas, sopan, dan sesuai kebutuhan penerima", "memuat data sensitif tanpa alasan", "menghindari inti informasi", "menggunakan singkatan tanpa konteks"}, 0},
+			{"Daftar tugas administrasi membantu tim untuk...", "Alur Kerja", []string{"prioritas", "tugas"}, []string{"menentukan prioritas dan status pekerjaan", "menghapus pembagian tanggung jawab", "menyimpan kata sandi", "mengubah tanggal secara acak"}, 0},
+		}
+	case "PH":
+		return []demoQuestionDefinition{
+			{"Sapaan awal petugas layanan sebaiknya disampaikan dengan...", "Layanan Tamu", []string{"komunikasi", "hospitality"}, []string{"ramah, jelas, dan profesional", "terburu-buru tanpa mendengar", "istilah teknis tanpa konteks", "informasi pribadi tamu"}, 0},
+			{"Informasi reservasi perlu diperiksa agar...", "Front Office", []string{"reservasi", "ketelitian"}, []string{"data kedatangan dan kebutuhan tamu sesuai catatan", "kamar berubah tanpa konfirmasi", "identitas dibagikan ke umum", "jadwal tidak tercatat"}, 0},
+			{"Daftar pemeriksaan kebersihan kamar membantu...", "Housekeeping", []string{"kebersihan", "checklist"}, []string{"menjaga standar layanan secara konsisten", "menghapus laporan kerusakan", "menukar kunci tanpa catatan", "melewatkan pemeriksaan akhir"}, 0},
+			{"Permintaan tamu yang belum dapat dipenuhi sebaiknya...", "Penanganan Permintaan", []string{"layanan", "komunikasi"}, []string{"dijelaskan dengan sopan beserta alternatif yang tersedia", "diabaikan", "dijanjikan tanpa kepastian", "dibagikan ke tamu lain"}, 0},
+			{"Koordinasi layanan makanan perlu mempertimbangkan...", "Layanan F&B", []string{"fnb", "koordinasi"}, []string{"pesanan, waktu layanan, dan kebutuhan yang dicatat", "warna seragam saja", "nomor kamar tanpa pesanan", "jadwal tanpa jumlah tamu"}, 0},
+		}
 	default:
 		return []demoQuestionDefinition{
 			{"Dalam alur request web, komponen yang mengirim permintaan ke server adalah...", "Arsitektur Web", []string{"client", "request"}, []string{"client", "database", "migration", "worker"}, 0},
@@ -114,8 +154,17 @@ func demoQuestionsForSubject(code string) []demoQuestionDefinition {
 func seedDemoExamsAndAttempts(tx *gorm.DB, dataset *demoDataset, now time.Time) error {
 	for courseIndex := range dataset.courses {
 		course := &dataset.courses[courseIndex]
-		course.exams = make([]demoExam, 0, 4)
+		examCapacity := 4
+		if course.index >= 9 {
+			// The six newly added program examples get a compact learner path;
+			// the older nine Course records keep their existing full demo coverage.
+			examCapacity = 2
+		}
+		course.exams = make([]demoExam, 0, examCapacity)
 		for kind := demoExamActive; kind <= demoExamDraft; kind++ {
+			if course.index >= 9 && kind > demoExamHistorical {
+				continue
+			}
 			seededExam, err := seedDemoExam(tx, *course, kind, now)
 			if err != nil {
 				return err
@@ -138,10 +187,20 @@ func seedDemoExamsAndAttempts(tx *gorm.DB, dataset *demoDataset, now time.Time) 
 }
 
 func seedDemoUnpublishedAttempt(tx *gorm.DB, course demoCourse, exam demoExam, now time.Time) error {
-	student := course.students[2]
+	if len(course.students) == 0 {
+		return nil
+	}
+	studentIndex := min(2, len(course.students)-1)
+	if course.index == 0 && studentIndex == 0 && len(course.students) > 1 {
+		studentIndex = 1
+	}
+	if course.index == 0 && studentIndex == 0 {
+		return nil
+	}
+	student := course.students[studentIndex]
 	startedAt := now.Add(-25 * time.Minute)
 	submittedAt := now.Add(-10 * time.Minute)
-	receipt := seedID(760 + course.index)
+	receipt := seedLegacyID(760 + course.index)
 	attempt := attempts.Attempt{
 		ID:                  seedID(740 + course.index),
 		ExamID:              exam.exam.ID,
@@ -340,6 +399,9 @@ func demoExamQuestionIDStart(courseIndex, kind int) int {
 }
 
 func seedDemoActiveAttempt(tx *gorm.DB, course demoCourse, exam demoExam, now time.Time) error {
+	if len(course.students) == 0 {
+		return nil
+	}
 	student := course.students[0].user
 	startedAt := now.Add(-18 * time.Minute)
 	attempt := attempts.Attempt{
@@ -389,7 +451,7 @@ func seedDemoHistoricalAttempts(tx *gorm.DB, course demoCourse, exam demoExam) e
 
 		startedAt := exam.exam.StartsAt.Add(time.Duration(position) * time.Minute)
 		submittedAt := startedAt.Add(55 * time.Minute)
-		receipt := seedID(receiptSuffix)
+		receipt := seedLegacyID(receiptSuffix)
 		attempt := attempts.Attempt{
 			ID:                  seedID(attemptSuffix),
 			ExamID:              exam.exam.ID,

@@ -6,8 +6,9 @@ import (
 
 	"gorm.io/gorm"
 	"lms-cn-api/internal/modules/assignments"
+	"lms-cn-api/internal/modules/learning"
 	"lms-cn-api/internal/modules/materials"
-	"lms-cn-api/internal/modules/users"
+	"lms-cn-api/internal/modules/practice"
 )
 
 func seedDemoLearningContent(tx *gorm.DB, dataset *demoDataset, now time.Time) error {
@@ -17,6 +18,12 @@ func seedDemoLearningContent(tx *gorm.DB, dataset *demoDataset, now time.Time) e
 			return err
 		}
 		if err := seedDemoAssignments(tx, course, now); err != nil {
+			return err
+		}
+		if err := seedDemoAnnouncements(tx, course, now); err != nil {
+			return err
+		}
+		if err := seedDemoPractice(tx, course, now); err != nil {
 			return err
 		}
 	}
@@ -176,6 +183,175 @@ func seedDemoAssignments(tx *gorm.DB, course *demoCourse, now time.Time) error {
 	return nil
 }
 
+func seedDemoAnnouncements(tx *gorm.DB, course *demoCourse, now time.Time) error {
+	if len(course.teachers) == 0 {
+		return nil
+	}
+	definitions := []struct {
+		suffix   int
+		title    string
+		body     string
+		priority string
+		status   string
+	}{
+		{
+			suffix:   45000 + course.index*10,
+			title:    "Panduan belajar " + course.subject.Name,
+			body:     "Mulai dari materi yang sudah dipublikasikan, selesaikan latihan sesuai urutan, lalu gunakan ruang diskusi kelas untuk menanyakan bagian yang belum jelas.",
+			priority: "normal",
+			status:   learning.AnnouncementPublished,
+		},
+	}
+	if course.index == 0 {
+		definitions = append(definitions, struct {
+			suffix   int
+			title    string
+			body     string
+			priority string
+			status   string
+		}{
+			suffix:   45001,
+			title:    "Pengingat persiapan kuis",
+			body:     "Tinjau kembali materi konsep dasar sebelum mencoba kuis latihan. Pengumuman ini masih berupa draf dan belum terlihat oleh siswa.",
+			priority: "important",
+			status:   learning.AnnouncementDraft,
+		})
+	}
+	for _, definition := range definitions {
+		announcement := learning.Announcement{
+			ID: seedID(definition.suffix), CourseID: course.course.ID, AuthorID: course.teachers[0].ID,
+			Title: definition.title, Body: definition.body, Priority: definition.priority, Status: definition.status,
+		}
+		if definition.status == learning.AnnouncementPublished {
+			publishedAt := now.AddDate(0, 0, -2-course.index%5)
+			announcement.PublishedAt = &publishedAt
+		}
+		if err := seedRecord(tx, &announcement); err != nil {
+			return fmt.Errorf("announcement for %s: %w", course.course.Name, err)
+		}
+	}
+	return nil
+}
+
+func seedDemoPractice(tx *gorm.DB, course *demoCourse, now time.Time) error {
+	if len(course.teachers) == 0 || len(course.questions) == 0 {
+		return nil
+	}
+	definitions := []struct {
+		suffix int
+		status string
+	}{
+		{suffix: 40000 + course.index*10, status: practice.StatusPublished},
+	}
+	if course.index == 0 {
+		definitions = append(definitions, struct {
+			suffix int
+			status string
+		}{suffix: 40001, status: practice.StatusDraft})
+	}
+	for definitionIndex, definition := range definitions {
+		quiz := practice.Quiz{
+			ID: seedID(definition.suffix), CourseID: course.course.ID, AuthorID: course.teachers[0].ID,
+			Title:        "Kuis pemahaman " + course.subject.Name,
+			Instructions: "Pilih jawaban terbaik untuk setiap pertanyaan. Kuis ini merupakan materi latihan contoh.",
+			Position:     uint(definitionIndex + 1), MaxAttempts: 3, Status: definition.status,
+		}
+		if len(course.materials) > 0 && course.materials[0].Status == materials.StatusPublished {
+			materialID := course.materials[0].ID
+			quiz.MaterialID = &materialID
+		}
+		if definition.status == practice.StatusPublished {
+			publishedAt := now.AddDate(0, 0, -5-course.index%4)
+			quiz.PublishedAt = &publishedAt
+		}
+		if err := seedRecord(tx, &quiz); err != nil {
+			return fmt.Errorf("practice quiz for %s: %w", course.course.Name, err)
+		}
+		course.quiz = quiz
+		course.quizQuestions = make([]practice.QuizQuestion, 0, 2)
+		for questionIndex := 0; questionIndex < min(2, len(course.questions)); questionIndex++ {
+			source := course.questions[questionIndex]
+			question := practice.QuizQuestion{
+				ID:     seedID(41000 + course.index*100 + definitionIndex*10 + questionIndex),
+				QuizID: quiz.ID, CourseID: quiz.CourseID, Prompt: source.Stem,
+				Explanation: "Periksa kembali alasan di balik pilihanmu dan hubungkan dengan konsep pada materi.",
+				Points:      50, Position: uint(questionIndex + 1),
+			}
+			if err := seedRecord(tx, &question); err != nil {
+				return fmt.Errorf("practice question for %s: %w", quiz.Title, err)
+			}
+			question.Options = make([]practice.QuizOption, 0, len(source.Options))
+			for optionIndex, sourceOption := range source.Options {
+				option := practice.QuizOption{
+					ID:         seedID(42000 + course.index*1000 + definitionIndex*100 + questionIndex*10 + optionIndex),
+					QuestionID: question.ID, Content: sourceOption.Content, IsCorrect: sourceOption.IsCorrect,
+					Position: uint(optionIndex + 1),
+				}
+				if err := seedRecord(tx, &option); err != nil {
+					return fmt.Errorf("practice option for %s: %w", quiz.Title, err)
+				}
+				question.Options = append(question.Options, option)
+			}
+			course.quizQuestions = append(course.quizQuestions, question)
+		}
+		if definition.status == practice.StatusPublished {
+			if err := seedDemoPracticeAttempt(tx, course, quiz, course.quizQuestions, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func seedDemoPracticeAttempt(tx *gorm.DB, course *demoCourse, quiz practice.Quiz, questions []practice.QuizQuestion, now time.Time) error {
+	if len(course.students) == 0 || len(questions) == 0 {
+		return nil
+	}
+	student := course.students[0]
+	startedAt := now.AddDate(0, 0, -1-course.index%6).Add(-35 * time.Minute)
+	submittedAt := startedAt.Add(24 * time.Minute)
+	attempt := practice.Attempt{
+		ID: seedID(43000 + course.index), QuizID: quiz.ID, CourseID: quiz.CourseID,
+		StudentID: student.user.ID, AttemptNumber: 1, Status: practice.AttemptSubmitted,
+		MaxScore: 100, StartedAt: startedAt, SubmittedAt: &submittedAt,
+	}
+	correctCount := 1 + course.index%len(questions)
+	score := float64(correctCount * 50)
+	attempt.Score = &score
+	if err := seedRecord(tx, &attempt); err != nil {
+		return fmt.Errorf("practice attempt for %s: %w", quiz.Title, err)
+	}
+	for questionIndex, question := range questions {
+		var selected *practice.QuizOption
+		wantCorrect := questionIndex < correctCount
+		for optionIndex := range question.Options {
+			if question.Options[optionIndex].IsCorrect == wantCorrect {
+				selected = &question.Options[optionIndex]
+				break
+			}
+		}
+		if selected == nil && len(question.Options) > 0 {
+			selected = &question.Options[0]
+		}
+		if selected == nil {
+			return fmt.Errorf("practice quiz %s has a question without options", quiz.Title)
+		}
+		points := 0.0
+		if selected.IsCorrect {
+			points = question.Points
+		}
+		answer := practice.Answer{
+			ID: seedID(44000 + course.index*100 + questionIndex), AttemptID: attempt.ID,
+			QuestionID: question.ID, SelectedOptionID: &selected.ID,
+			IsCorrect: selected.IsCorrect, PointsEarned: points, CreatedAt: submittedAt,
+		}
+		if err := seedRecord(tx, &answer); err != nil {
+			return fmt.Errorf("practice answer for %s: %w", quiz.Title, err)
+		}
+	}
+	return nil
+}
+
 func seedAssignmentSubmissions(tx *gorm.DB, course demoCourse, assignment assignments.Assignment, assignmentKind int, now time.Time) error {
 	for _, student := range course.students {
 		status := demoSubmissionStatus(assignmentKind, student.classNumber)
@@ -254,5 +430,3 @@ func demoSubmissionContent(subject string, kind int, studentName string) string 
 	}
 	return fmt.Sprintf("Catatan belajar %s: %s", studentName, work[kind])
 }
-
-var _ = users.RoleStudent

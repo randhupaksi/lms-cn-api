@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	mysqlDSN "github.com/go-sql-driver/mysql"
 	"github.com/joho/godotenv"
 )
 
@@ -20,6 +21,7 @@ type Config struct {
 	AppName                string
 	MigrationsPath         string
 	DatabaseURL            string
+	DemoSeedPassword       string
 	JWTSecret              string
 	AccessTokenTTL         time.Duration
 	RefreshTokenTTL        time.Duration
@@ -51,6 +53,7 @@ func Load() (*Config, error) {
 		AppName:                valueOrDefault("APP_NAME", "Citra Negara LMS API"),
 		MigrationsPath:         valueOrDefault("MIGRATIONS_PATH", "migrations"),
 		DatabaseURL:            strings.TrimSpace(os.Getenv("DATABASE_URL")),
+		DemoSeedPassword:       os.Getenv("DEMO_SEED_PASSWORD"),
 		JWTSecret:              strings.TrimSpace(os.Getenv("JWT_SECRET")),
 		AccessTokenTTL:         durationOrDefault("ACCESS_TOKEN_TTL", 15*time.Minute),
 		RefreshTokenTTL:        durationOrDefault("REFRESH_TOKEN_TTL", 24*time.Hour),
@@ -67,7 +70,7 @@ func Load() (*Config, error) {
 		LoginAccountRateLimit:  intOrDefault("LOGIN_ACCOUNT_RATE_LIMIT", 10),
 		LoginAccountRateWindow: durationOrDefault("LOGIN_ACCOUNT_RATE_WINDOW", 5*time.Minute),
 	}
-	cfg.SeedDemoData = boolOrDefault("SEED_DEMO_DATA", cfg.AppEnv == "development")
+	cfg.SeedDemoData = boolOrDefault("SEED_DEMO_DATA", false)
 
 	if err := cfg.validate(); err != nil {
 		return nil, err
@@ -142,8 +145,34 @@ func (c *Config) validate() error {
 				return fmt.Errorf("ALLOWED_ORIGINS must not contain local origins in production: %q", origin)
 			}
 		}
-	} else if c.SeedDemoData && c.AppEnv != "development" {
-		return errors.New("SEED_DEMO_DATA is only allowed when APP_ENV=development")
+	} else if c.SeedDemoData {
+		if c.AppEnv != "development" {
+			return errors.New("SEED_DEMO_DATA is only allowed when APP_ENV=development")
+		}
+		if len([]byte(c.DemoSeedPassword)) < 8 || len([]byte(c.DemoSeedPassword)) > 72 {
+			return errors.New("DEMO_SEED_PASSWORD must contain between 8 and 72 bytes when demo seeding is enabled")
+		}
+		if err := validateDemoSeedTarget(c.DatabaseURL); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateDemoSeedTarget(databaseURL string) error {
+	parsed, err := mysqlDSN.ParseDSN(databaseURL)
+	if err != nil || parsed.Net != "tcp" {
+		return errors.New("demo seeding requires a loopback MySQL TCP connection to lms_cn or a database ending in _demo")
+	}
+	host, _, err := net.SplitHostPort(parsed.Addr)
+	if err != nil {
+		return errors.New("demo seeding requires a loopback MySQL TCP connection to lms_cn or a database ending in _demo")
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	databaseName := strings.ToLower(parsed.DBName)
+	allowedDatabase := databaseName == "lms_cn" || strings.HasSuffix(databaseName, "_demo")
+	if !(strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())) || !allowedDatabase {
+		return errors.New("demo seeding requires a loopback MySQL TCP connection to lms_cn or a database ending in _demo")
 	}
 	return nil
 }

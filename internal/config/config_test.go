@@ -69,3 +69,42 @@ func TestValidateRejectsInvalidLifetimeAndPoolOrdering(t *testing.T) {
 		}
 	})
 }
+
+func TestDemoSeedRequiresPrivateLoopbackTargetAndPassword(t *testing.T) {
+	base := &Config{
+		AppEnv:           "development",
+		APIPrefix:        "/api/v1",
+		DatabaseURL:      "root@tcp(127.0.0.1:3306)/lms_cn?parseTime=true",
+		JWTSecret:        strings.Repeat("a", 48),
+		AccessTokenTTL:   15 * time.Minute,
+		RefreshTokenTTL:  7 * 24 * time.Hour,
+		AllowedOrigins:   []string{"http://localhost:3000"},
+		DatabaseMaxOpen:  10,
+		DatabaseMaxIdle:  5,
+		SeedDemoData:     true,
+		DemoSeedPassword: "synthetic-local-password",
+	}
+	if err := base.validate(); err != nil {
+		t.Fatalf("expected local demo target to be accepted, got %v", err)
+	}
+	tests := []struct {
+		name   string
+		mutate func(*Config)
+	}{
+		{name: "unapproved database name", mutate: func(cfg *Config) { cfg.DatabaseURL = "root@tcp(127.0.0.1:3306)/lms_cn_backup?parseTime=true" }},
+		{name: "remote database host", mutate: func(cfg *Config) { cfg.DatabaseURL = "demo:local@tcp(db.example.test:3306)/lms_cn_demo?parseTime=true" }},
+		{name: "socket connection", mutate: func(cfg *Config) { cfg.DatabaseURL = "demo:local@unix(/tmp/mysql.sock)/lms_cn_demo?parseTime=true" }},
+		{name: "missing demo password", mutate: func(cfg *Config) { cfg.DemoSeedPassword = "" }},
+		{name: "overlong demo password", mutate: func(cfg *Config) { cfg.DemoSeedPassword = strings.Repeat("x", 73) }},
+		{name: "non-development profile", mutate: func(cfg *Config) { cfg.AppEnv = "staging" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			cfg := *base
+			test.mutate(&cfg)
+			if err := cfg.validate(); err == nil {
+				t.Fatal("expected unsafe demo seed configuration to be rejected")
+			}
+		})
+	}
+}

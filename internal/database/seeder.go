@@ -11,13 +11,14 @@ import (
 	"lms-cn-api/internal/modules/assignments"
 	"lms-cn-api/internal/modules/exams"
 	"lms-cn-api/internal/modules/materials"
+	"lms-cn-api/internal/modules/practice"
 	"lms-cn-api/internal/modules/questions"
+	"lms-cn-api/internal/modules/schedules"
 	"lms-cn-api/internal/modules/users"
+	"lms-cn-api/pkg/recordid"
 
 	"gorm.io/gorm"
 )
-
-const demoPassword = "12121212"
 
 type demoStudent struct {
 	user        users.User
@@ -31,16 +32,20 @@ type demoExam struct {
 }
 
 type demoCourse struct {
-	index       int
-	class       academics.ClassGroup
-	subject     academics.Subject
-	course      academics.Course
-	teachers    []users.User
-	students    []demoStudent
-	questions   []questions.Question
-	exams       []demoExam
-	materials   []materials.Material
-	assignments []assignments.Assignment
+	index         int
+	class         academics.ClassGroup
+	subject       academics.Subject
+	course        academics.Course
+	teachers      []users.User
+	students      []demoStudent
+	questions     []questions.Question
+	exams         []demoExam
+	materials     []materials.Material
+	assignments   []assignments.Assignment
+	quiz          practice.Quiz
+	quizQuestions []practice.QuizQuestion
+	schedulePlan  schedules.SchedulePlan
+	scheduleSlots []schedules.ScheduleSlot
 }
 
 type demoDataset struct {
@@ -58,19 +63,25 @@ type demoDataset struct {
 // development. Seed-owned records have stable IDs, so each startup refreshes
 // relative dates and demo state without duplicating rows. Configuration keeps
 // this path disabled outside development.
-func SeedDemoData(ctx context.Context, db *gorm.DB) error {
+func SeedDemoData(ctx context.Context, db *gorm.DB, localPassword string) error {
 	if db == nil {
 		return errors.New("cannot seed demo data with a nil database")
+	}
+	if len([]byte(localPassword)) < 8 || len([]byte(localPassword)) > 72 {
+		return errors.New("demo seed password must contain between 8 and 72 bytes")
 	}
 
 	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
-		dataset, err := seedDemoUsers(tx)
+		dataset, err := seedDemoUsers(tx, localPassword)
 		if err != nil {
 			return fmt.Errorf("seed demo users: %w", err)
 		}
 		if err := seedDemoAcademics(tx, &dataset, now); err != nil {
 			return fmt.Errorf("seed demo academics: %w", err)
+		}
+		if err := seedDemoSchedules(tx, &dataset, now); err != nil {
+			return fmt.Errorf("seed demo schedules: %w", err)
 		}
 		if err := seedDemoQuestionBanks(tx, &dataset); err != nil {
 			return fmt.Errorf("seed demo question banks: %w", err)
@@ -96,6 +107,14 @@ func seedRecord(tx *gorm.DB, value any) error {
 }
 
 func seedID(suffix int) string {
+	id, err := recordid.FromUUID(seedLegacyID(suffix))
+	if err != nil {
+		panic("invalid deterministic demo record ID")
+	}
+	return id
+}
+
+func seedLegacyID(suffix int) string {
 	return fmt.Sprintf("00000000-0000-4000-8000-%012d", suffix)
 }
 
