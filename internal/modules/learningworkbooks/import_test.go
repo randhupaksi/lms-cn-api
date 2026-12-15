@@ -194,8 +194,8 @@ func TestParseWorkbookGroupsQuizTitlesWithoutCaseDifferences(t *testing.T) {
 	}
 	for row, title := range map[int]string{4: "Pecahan", 5: "pecahan"} {
 		values := map[string]any{
-			"A": title, "C": 3, "D": 1, "F": fmt.Sprintf("Pertanyaan %d", row-3),
-			"G": 1, "H": "Pilihan A", "I": "Pilihan B", "L": "A",
+			"A": title, "B": "Petunjuk sama", "C": 3, "D": 1, "E": "Materi sama",
+			"F": fmt.Sprintf("Pertanyaan %d", row-3), "G": 1, "H": "Pilihan A", "I": "Pilihan B", "L": "A",
 		}
 		for column, value := range values {
 			cell := fmt.Sprintf("%s%d", column, row)

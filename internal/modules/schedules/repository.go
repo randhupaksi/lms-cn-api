@@ -672,7 +672,7 @@ func (r *Repository) SaveOverride(ctx context.Context, value ScheduleOverride, a
                          ay.starts_on AS year_start, ay.ends_on AS year_end
                   FROM courses c JOIN academic_years ay ON ay.id=c.academic_year_id JOIN subjects s ON s.id=c.subject_id
                   JOIN users u ON u.id=?
-                  WHERE c.id=? FOR UPDATE`, slot.CourseID).Scan(&context).Error; err != nil {
+				  WHERE c.id=? FOR UPDATE`, slot.TeacherID, slot.CourseID).Scan(&context).Error; err != nil {
 			return err
 		}
 		if context.TeacherRole != "teacher" || context.TeacherState != "active" || context.CourseStatus != "active" || context.YearStatus != "active" ||

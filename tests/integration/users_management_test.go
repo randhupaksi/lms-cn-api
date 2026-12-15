@@ -71,7 +71,7 @@ func TestUserManagementMutations(t *testing.T) {
 	linkedStudent := users.User{ID: uuid.NewString(), Identifier: "synthetic.linked.student." + suffix, FullName: "Synthetic Linked Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(passwordHash)}
 	deletableStudent := users.User{ID: uuid.NewString(), Identifier: "synthetic.deletable.student." + suffix, FullName: "Synthetic Deletable Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(passwordHash)}
 	duplicate := users.User{ID: uuid.NewString(), Identifier: "synthetic.duplicate." + suffix, FullName: "Synthetic Duplicate", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(passwordHash)}
-	for _, account := range []*users.User{&admin, &editableTeacher, &linkedTeacher, &linkedStudent, &deletableStudent, &duplicate} {
+	for _, account := range []*users.User{&admin, &editableTeacher, &linkedTeacher, &deletableStudent, &duplicate} {
 		if err := fixture.Create(account).Error; err != nil {
 			t.Fatalf("create synthetic account: %v", err)
 		}
@@ -86,6 +86,11 @@ func TestUserManagementMutations(t *testing.T) {
 		if err := fixture.Create(model).Error; err != nil {
 			t.Fatalf("create synthetic academic fixture: %v", err)
 		}
+	}
+	linkedStudentClassID := class.ID
+	linkedStudent.ClassGroupID = &linkedStudentClassID
+	if err := fixture.Create(&linkedStudent).Error; err != nil {
+		t.Fatalf("create synthetic placed student: %v", err)
 	}
 	if err := fixture.Create(&academics.CourseTeacher{CourseID: course.ID, TeacherID: linkedTeacher.ID, AssignedAt: now}).Error; err != nil {
 		t.Fatalf("create synthetic teacher assignment: %v", err)

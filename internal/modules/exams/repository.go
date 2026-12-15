@@ -168,13 +168,13 @@ func (r *Repository) ReplaceParticipants(ctx context.Context, exam Exam, student
 		if locked.Status != StatusDraft {
 			return ErrExamLocked
 		}
-		var count int64
+		var eligibleStudentIDs []string
 		err := academics.CurrentStudentCourseRoster(tx, exam.CourseID).
-			Where("u.id IN ?", studentIDs).Count(&count).Error
+			Where("u.id IN ?", studentIDs).Pluck("u.id", &eligibleStudentIDs).Error
 		if err != nil {
 			return err
 		}
-		if count != int64(len(studentIDs)) {
+		if len(eligibleStudentIDs) != len(studentIDs) {
 			return ErrInvalidSelection
 		}
 		if err := tx.Where("exam_id = ?", exam.ID).Delete(&Participant{}).Error; err != nil {

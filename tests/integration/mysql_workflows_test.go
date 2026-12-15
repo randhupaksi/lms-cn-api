@@ -149,7 +149,7 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 	movedStudent := users.User{ID: recordid.New(), Identifier: "moved." + unique, FullName: "Synthetic Moved Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(studentHash), ClassGroupID: &otherClassID}
 	inactiveStudent := users.User{ID: recordid.New(), Identifier: "inactive." + unique, FullName: "Synthetic Inactive Student", Role: users.RoleStudent, Status: users.StatusInactive, PasswordHash: string(studentHash), ClassGroupID: &studentClassID}
 	outsider := users.User{ID: recordid.New(), Identifier: "outsider." + unique, FullName: "Synthetic Unenrolled Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: "fixture-cannot-log-in"}
-	subject := academics.Subject{ID: recordid.New(), Code: unique, Name: "Subject " + unique}
+	subject := academics.Subject{ID: recordid.New(), Code: unique, Name: "Subject " + unique, IsActive: true}
 	course := academics.Course{ID: recordid.New(), AcademicYearID: year.ID, ClassGroupID: class.ID, SubjectID: subject.ID, Name: "Synthetic Course", Status: "active"}
 	otherCourse := academics.Course{ID: recordid.New(), AcademicYearID: otherYear.ID, ClassGroupID: otherClass.ID, SubjectID: subject.ID, Name: "Synthetic Other-Year Course", Status: "active"}
 	create := func(model any) {

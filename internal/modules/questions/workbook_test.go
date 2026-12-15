@@ -185,6 +185,9 @@ func workbookWithQuestion(t *testing.T, stem, a, b, c, d, key string, points any
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := file.RemoveRow("Soal", 4); err != nil {
+		t.Fatal(err)
+	}
 	values := []any{stem, a, b, c, d, key, points, explanation}
 	for index, value := range values {
 		cell, _ := excelize.CoordinatesToCellName(index+1, 4)

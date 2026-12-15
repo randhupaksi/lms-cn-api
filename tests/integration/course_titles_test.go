@@ -18,11 +18,16 @@ import (
 	"lms-cn-api/internal/authz"
 	"lms-cn-api/internal/database"
 	"lms-cn-api/internal/modules/academics"
+	"lms-cn-api/internal/modules/audit"
 	"lms-cn-api/internal/modules/exams"
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/apperror"
 	"lms-cn-api/pkg/recordid"
 )
+
+type noopAuditRecorder struct{}
+
+func (noopAuditRecorder) Record(context.Context, audit.Record) error { return nil }
 
 func TestMySQLDerivedCourseTitlesFollowRelations(t *testing.T) {
 	dsn, ok := os.LookupEnv("LMS_INTEGRATION_TEST_DSN")
@@ -100,7 +105,7 @@ func TestMySQLDerivedCourseTitlesFollowRelations(t *testing.T) {
 		}
 	}
 	actor := authz.Principal{UserID: author.ID, Role: string(users.RoleAdmin)}
-	service := academics.NewService(academics.NewRepository(db), nil)
+	service := academics.NewService(academics.NewRepository(db), noopAuditRecorder{})
 	request := academics.CreateCourseRequest{ClassGroupID: class.ID, SubjectID: subject.ID}
 	created, err := service.CreateCourse(ctx, actor, request)
 	if err != nil {
