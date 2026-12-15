@@ -58,8 +58,15 @@ func TestMySQLDerivedCourseTitlesFollowRelations(t *testing.T) {
 		ID: recordid.New(), Name: "Course title year " + suffix, Status: "active",
 		StartsOn: now.AddDate(0, -1, 0), EndsOn: now.AddDate(0, 1, 0),
 	}
+	major := academics.ClassMajor{ID: recordid.New(), Code: "CT" + suffix, Name: "Synthetic course title major", IsActive: true}
+	majorID, classNumber := major.ID, 1
+	className, err := academics.FormatClassGroupName(11, major.Code, classNumber)
+	if err != nil {
+		t.Fatal(err)
+	}
 	class := academics.ClassGroup{
-		ID: recordid.New(), AcademicYearID: year.ID, Name: "Course title class " + suffix, GradeLevel: 11,
+		ID: recordid.New(), AcademicYearID: year.ID, Name: className, GradeLevel: 11,
+		MajorID: &majorID, ClassNumber: &classNumber,
 	}
 	subject := academics.Subject{
 		ID: recordid.New(), Code: "CT" + suffix, Name: "Course title subject " + suffix, IsActive: true,
@@ -82,11 +89,12 @@ func TestMySQLDerivedCourseTitlesFollowRelations(t *testing.T) {
 		}
 		_ = db.WithContext(cleanupCtx).Exec("DELETE FROM subjects WHERE id = ?", subject.ID).Error
 		_ = db.WithContext(cleanupCtx).Exec("DELETE FROM class_groups WHERE id = ?", class.ID).Error
+		_ = db.WithContext(cleanupCtx).Exec("DELETE FROM class_majors WHERE id = ?", major.ID).Error
 		_ = db.WithContext(cleanupCtx).Exec("DELETE FROM academic_years WHERE id = ?", year.ID).Error
 		_ = db.WithContext(cleanupCtx).Exec("DELETE FROM users WHERE id = ?", author.ID).Error
 	})
 
-	for _, value := range []any{&year, &class, &subject, &author} {
+	for _, value := range []any{&year, &major, &class, &subject, &author} {
 		if err := db.WithContext(ctx).Create(value).Error; err != nil {
 			t.Fatalf("create synthetic Course title fixture: %v", err)
 		}
@@ -120,10 +128,14 @@ func TestMySQLDerivedCourseTitlesFollowRelations(t *testing.T) {
 		t.Fatalf("create published exam reference: %v", err)
 	}
 
-	class.Name = "Renamed Course title class " + suffix
-	if _, err := service.UpdateClassGroup(ctx, actor, class.ID, academics.UpdateClassGroupRequest{Name: class.Name, GradeLevel: class.GradeLevel}); err != nil {
+	classNumber = 2
+	renamedClass, err := service.UpdateClassGroup(ctx, actor, class.ID, academics.UpdateClassGroupRequest{
+		GradeLevel: 12, MajorID: major.ID, ClassNumber: classNumber,
+	})
+	if err != nil {
 		t.Fatalf("rename Course class: %v", err)
 	}
+	class.Name = renamedClass.Name
 	subject.Name = "Renamed Course title subject " + suffix
 	if _, err := service.UpdateSubject(ctx, actor, subject.ID, academics.UpdateSubjectRequest{Code: subject.Code, Name: subject.Name}); err != nil {
 		t.Fatalf("rename Course subject: %v", err)

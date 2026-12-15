@@ -8,6 +8,7 @@ import (
 
 	"lms-cn-api/internal/modules/users"
 	"lms-cn-api/pkg/pagination"
+	"lms-cn-api/pkg/recordid"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -15,6 +16,7 @@ import (
 
 var ErrNotFound = errors.New("academic resource not found")
 var ErrHasDependencies = errors.New("academic resource has dependencies")
+var ErrClassMajorInactive = errors.New("class major is inactive")
 var ErrCourseNotFound = errors.New("course not found")
 var ErrAcademicYearInactive = errors.New("academic year is not active")
 var ErrCourseClassYearMismatch = errors.New("course class does not belong to the academic year")
@@ -95,22 +97,195 @@ func (r *Repository) ListAcademicYears(ctx context.Context) ([]AcademicYear, err
 	return result, r.db.WithContext(ctx).Order("starts_on DESC").Find(&result).Error
 }
 
-func (r *Repository) CreateClassGroup(ctx context.Context, value *ClassGroup) error {
+func (r *Repository) FindAcademicYear(ctx context.Context, id string) (AcademicYear, error) {
+	var result AcademicYear
+	err := r.db.WithContext(ctx).First(&result, "id = ?", id).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return AcademicYear{}, ErrNotFound
+	}
+	return result, err
+}
+
+func (r *Repository) FindClassMajor(ctx context.Context, id string) (ClassMajor, error) {
+	var result ClassMajor
+	ids, err := recordid.LookupValues(id)
+	if err != nil {
+		return ClassMajor{}, ErrNotFound
+	}
+	err = r.db.WithContext(ctx).Where("id IN ? AND is_active = ?", ids, true).First(&result).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ClassMajor{}, ErrNotFound
+	}
+	return result, err
+}
+
+func (r *Repository) FindClassMajorRecord(ctx context.Context, id string) (ClassMajor, error) {
+	var result ClassMajor
+	ids, err := recordid.LookupValues(id)
+	if err != nil {
+		return ClassMajor{}, ErrNotFound
+	}
+	err = r.db.WithContext(ctx).First(&result, "id IN ?", ids).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return ClassMajor{}, ErrNotFound
+	}
+	return result, err
+}
+
+func (r *Repository) ListClassMajors(ctx context.Context) ([]ClassMajor, error) {
+	var result []ClassMajor
+	return result, r.db.WithContext(ctx).Order("is_active DESC, code ASC").Find(&result).Error
+}
+
+func (r *Repository) CreateClassMajor(ctx context.Context, value *ClassMajor) error {
 	return r.db.WithContext(ctx).Create(value).Error
+}
+
+func (r *Repository) UpdateClassMajor(ctx context.Context, id string, value ClassMajor, updateIsActive bool) (ClassMajor, error) {
+	var current ClassMajor
+	ids, err := recordid.LookupValues(id)
+	if err != nil {
+		return ClassMajor{}, ErrNotFound
+	}
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id IN ?", ids).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		codeChanged := current.Code != value.Code
+		updates := map[string]any{"code": value.Code, "name": value.Name}
+		if updateIsActive {
+			updates["is_active"] = value.IsActive
+		}
+		if err := tx.Model(&current).Updates(updates).Error; err != nil {
+			return err
+		}
+
+		current.Code, current.Name = value.Code, value.Name
+		if updateIsActive {
+			current.IsActive = value.IsActive
+		}
+		if codeChanged {
+			var classGroups []ClassGroup
+			if err := tx.Where("major_id = ? AND class_number IS NOT NULL", current.ID).Find(&classGroups).Error; err != nil {
+				return err
+			}
+			for _, classGroup := range classGroups {
+				if classGroup.ClassNumber == nil {
+					continue
+				}
+				name, err := FormatClassGroupName(classGroup.GradeLevel, current.Code, *classGroup.ClassNumber)
+				if err != nil {
+					return err
+				}
+				if err := tx.Model(&ClassGroup{}).Where("id = ?", classGroup.ID).Update("name", name).Error; err != nil {
+					return err
+				}
+				if err := tx.Exec(
+					"UPDATE courses c JOIN subjects s ON s.id = c.subject_id SET c.name = CONCAT(s.name, ' · ', ?) WHERE c.class_group_id = ?",
+					name, classGroup.ID,
+				).Error; err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	return current, err
+}
+
+func (r *Repository) DeleteClassMajor(ctx context.Context, id string) error {
+	ids, err := recordid.LookupValues(id)
+	if err != nil {
+		return ErrNotFound
+	}
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var current ClassMajor
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id IN ?", ids).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		} else if err != nil {
+			return err
+		}
+		var classGroups int64
+		if err := tx.Model(&ClassGroup{}).Where("major_id = ?", current.ID).Count(&classGroups).Error; err != nil {
+			return err
+		}
+		if classGroups > 0 {
+			return ErrHasDependencies
+		}
+		return tx.Delete(&current).Error
+	})
+}
+
+func (r *Repository) ClassGroupMajorID(ctx context.Context, classGroupID string) (string, error) {
+	var classGroup ClassGroup
+	err := r.db.WithContext(ctx).Select("id", "major_id").First(&classGroup, "id = ?", classGroupID).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", err
+	}
+	if classGroup.MajorID == nil {
+		return "", nil
+	}
+	return *classGroup.MajorID, nil
+}
+
+func (r *Repository) ClassGroupFormOptions(ctx context.Context, academicYearID string) ([]ClassMajor, []int, error) {
+	var majors []ClassMajor
+	if err := r.db.WithContext(ctx).Where("is_active = ?", true).Order("code ASC").Find(&majors).Error; err != nil {
+		return nil, nil, err
+	}
+	classNumbers := make([]int, 0)
+	if academicYearID != "" {
+		if err := r.db.WithContext(ctx).Model(&ClassGroup{}).
+			Where("academic_year_id = ? AND class_number IS NOT NULL", academicYearID).
+			Distinct().Order("class_number ASC").Pluck("class_number", &classNumbers).Error; err != nil {
+			return nil, nil, err
+		}
+	}
+	return majors, classNumbers, nil
+}
+
+func (r *Repository) CreateClassGroup(ctx context.Context, value *ClassGroup) error {
+	return r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var major ClassMajor
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND is_active = ?", value.MajorID, true).First(&major).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrClassMajorInactive
+		} else if err != nil {
+			return err
+		}
+		return tx.Create(value).Error
+	})
 }
 
 func (r *Repository) UpdateClassGroup(ctx context.Context, id string, value ClassGroup) (ClassGroup, error) {
 	var current ClassGroup
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+		var major ClassMajor
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&major, "id = ?", value.MajorID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrClassMajorInactive
+		} else if err != nil {
+			return err
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Preload("AcademicYear").First(&current, "id = ?", id).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrNotFound
 		} else if err != nil {
 			return err
 		}
-		if err := tx.Model(&current).Updates(map[string]any{"name": value.Name, "grade_level": value.GradeLevel}).Error; err != nil {
+		if (current.MajorID == nil || value.MajorID == nil || *current.MajorID != *value.MajorID) && !major.IsActive {
+			return ErrClassMajorInactive
+		}
+		if err := tx.Model(&current).Updates(map[string]any{
+			"name": value.Name, "grade_level": value.GradeLevel,
+			"major_id": value.MajorID, "class_number": value.ClassNumber,
+		}).Error; err != nil {
 			return err
 		}
 		current.Name, current.GradeLevel = value.Name, value.GradeLevel
+		current.MajorID, current.ClassNumber, current.Major = value.MajorID, value.ClassNumber, major
 		return tx.Exec("UPDATE courses c JOIN subjects s ON s.id = c.subject_id SET c.name = CONCAT(s.name, ' · ', ?) WHERE c.class_group_id = ?", current.Name, id).Error
 	})
 	return current, err
@@ -149,7 +324,7 @@ func (r *Repository) ListClassGroups(ctx context.Context, academicYearID string)
 		query = query.Where("academic_year_id = ?", academicYearID)
 	}
 	var result []ClassGroup
-	return result, query.Preload("AcademicYear").Order("grade_level ASC, name ASC").Find(&result).Error
+	return result, query.Preload("AcademicYear").Preload("Major").Order("grade_level ASC, major_id ASC, class_number ASC, name ASC").Find(&result).Error
 }
 
 type classGroupOverviewData struct {
@@ -173,7 +348,7 @@ type courseMemberRow struct {
 func (r *Repository) FindClassGroupOverview(ctx context.Context, classGroupID string) (classGroupOverviewData, error) {
 	var result classGroupOverviewData
 	query := r.db.WithContext(ctx)
-	if err := query.Preload("AcademicYear").First(&result.ClassGroup, "id = ?", classGroupID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
+	if err := query.Preload("AcademicYear").Preload("Major").First(&result.ClassGroup, "id = ?", classGroupID).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		return classGroupOverviewData{}, ErrNotFound
 	} else if err != nil {
 		return classGroupOverviewData{}, err

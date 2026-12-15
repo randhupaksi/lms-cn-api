@@ -22,13 +22,38 @@ type UpdateAcademicYearRequest struct {
 
 type CreateClassGroupRequest struct {
 	AcademicYearID string `json:"academic_year_id" binding:"required"`
-	Name           string `json:"name" binding:"required,max=80"`
 	GradeLevel     int    `json:"grade_level" binding:"required,min=1,max=12"`
+	MajorID        string `json:"major_id" binding:"required"`
+	ClassNumber    int    `json:"class_number" binding:"required,min=1,max=2147483647"`
 }
 
 type UpdateClassGroupRequest struct {
-	Name       string `json:"name" binding:"required,max=80"`
-	GradeLevel int    `json:"grade_level" binding:"required,min=1,max=12"`
+	GradeLevel  int    `json:"grade_level" binding:"required,min=1,max=12"`
+	MajorID     string `json:"major_id" binding:"required"`
+	ClassNumber int    `json:"class_number" binding:"required,min=1,max=2147483647"`
+}
+
+type ClassMajorResponse struct {
+	ID       string `json:"id"`
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	IsActive bool   `json:"is_active"`
+}
+
+type CreateClassMajorRequest struct {
+	Code string `json:"code" binding:"required,max=16"`
+	Name string `json:"name" binding:"required,min=2,max=120"`
+}
+
+type UpdateClassMajorRequest struct {
+	Code     string `json:"code" binding:"required,max=16"`
+	Name     string `json:"name" binding:"required,min=2,max=120"`
+	IsActive *bool  `json:"is_active"`
+}
+
+type ClassGroupFormOptionsResponse struct {
+	Majors       []ClassMajorResponse `json:"majors"`
+	ClassNumbers []int                `json:"class_numbers"`
 }
 
 type AssignHomeroomTeacherRequest struct {
@@ -97,12 +122,16 @@ type AcademicYearResponse struct {
 }
 
 type ClassGroupResponse struct {
-	ID                 string `json:"id"`
-	AcademicYearID     string `json:"academic_year_id"`
-	Name               string `json:"name"`
-	GradeLevel         int    `json:"grade_level"`
-	AcademicYearName   string `json:"academic_year_name,omitempty"`
-	AcademicYearStatus string `json:"academic_year_status,omitempty"`
+	ID                 string  `json:"id"`
+	AcademicYearID     string  `json:"academic_year_id"`
+	Name               string  `json:"name"`
+	GradeLevel         int     `json:"grade_level"`
+	MajorID            *string `json:"major_id,omitempty"`
+	MajorCode          string  `json:"major_code,omitempty"`
+	MajorName          string  `json:"major_name,omitempty"`
+	ClassNumber        *int    `json:"class_number,omitempty"`
+	AcademicYearName   string  `json:"academic_year_name,omitempty"`
+	AcademicYearStatus string  `json:"academic_year_status,omitempty"`
 }
 
 type SubjectResponse struct {
@@ -167,10 +196,26 @@ func toAcademicYearResponse(value AcademicYear) AcademicYearResponse {
 	return AcademicYearResponse{ID: value.ID, Name: value.Name, StartsOn: value.StartsOn, EndsOn: value.EndsOn, Status: value.Status}
 }
 
+func toClassMajorResponse(value ClassMajor) ClassMajorResponse {
+	return ClassMajorResponse{ID: value.ID, Code: value.Code, Name: value.Name, IsActive: value.IsActive}
+}
+
 func toClassGroupResponse(value ClassGroup) ClassGroupResponse {
+	name := value.Name
+	majorCode, majorName := "", ""
+	if value.MajorID != nil {
+		majorCode, majorName = value.Major.Code, value.Major.Name
+		if value.ClassNumber != nil && majorCode != "" {
+			if canonical, err := FormatClassGroupName(value.GradeLevel, majorCode, *value.ClassNumber); err == nil {
+				name = canonical
+			}
+		}
+	}
 	return ClassGroupResponse{
-		ID: value.ID, AcademicYearID: value.AcademicYearID, Name: value.Name,
-		GradeLevel: value.GradeLevel, AcademicYearName: value.AcademicYear.Name,
+		ID: value.ID, AcademicYearID: value.AcademicYearID, Name: name,
+		GradeLevel: value.GradeLevel, MajorID: value.MajorID,
+		MajorCode: majorCode, MajorName: majorName, ClassNumber: value.ClassNumber,
+		AcademicYearName:   value.AcademicYear.Name,
 		AcademicYearStatus: value.AcademicYear.Status,
 	}
 }

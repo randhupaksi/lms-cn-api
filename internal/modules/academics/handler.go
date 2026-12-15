@@ -18,11 +18,18 @@ type Handler struct{ service *Service }
 func NewHandler(service *Service) *Handler { return &Handler{service: service} }
 
 func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
+	api.GET("/academic-structure/workbook/template", h.structureWorkbookTemplate)
+	api.POST("/academic-structure/workbook/import", h.importAcademicStructureWorkbook)
 	api.GET("/academic-years", h.listAcademicYears)
 	api.POST("/academic-years", h.createAcademicYear)
 	api.PUT("/academic-years/:academicYearID", h.updateAcademicYear)
 	api.DELETE("/academic-years/:academicYearID", h.deleteAcademicYear)
+	api.GET("/class-majors", h.listClassMajors)
+	api.POST("/class-majors", h.createClassMajor)
+	api.PUT("/class-majors/:classMajorID", h.updateClassMajor)
+	api.DELETE("/class-majors/:classMajorID", h.deleteClassMajor)
 	api.GET("/class-groups", h.listClassGroups)
+	api.GET("/class-groups/form-options", h.classGroupFormOptions)
 	api.GET("/class-groups/:classGroupID/overview", h.classGroupOverview)
 	api.POST("/class-groups", h.createClassGroup)
 	api.PUT("/class-groups/:classGroupID", h.updateClassGroup)
@@ -36,6 +43,8 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.DELETE("/subjects/:subjectID", h.deleteSubject)
 	api.GET("/courses", h.listCourses)
 	api.POST("/courses", h.createCourse)
+	api.GET("/courses/workbook/template", h.courseWorkbookTemplate)
+	api.POST("/courses/workbook/import", h.importCourseWorkbook)
 	api.PUT("/courses/:courseID", h.updateCourse)
 	api.DELETE("/courses/:courseID", h.deleteCourse)
 	api.GET("/courses/:courseID/members", h.courseMembers)
@@ -43,6 +52,16 @@ func (h *Handler) RegisterRoutes(api *gin.RouterGroup) {
 	api.PUT("/courses/:courseID/students", h.assignStudents)
 	api.PATCH("/courses/:courseID/teachers", h.updateTeachers)
 	api.PATCH("/courses/:courseID/students", h.updateStudents)
+}
+
+func (h *Handler) structureWorkbookTemplate(c *gin.Context) {
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.StructureWorkbookTemplate(principal)
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	response.WorkbookAttachment(c, "citra-negara-template-struktur-akademik.xlsx", data)
 }
 
 func (h *Handler) courseMembers(c *gin.Context) {
@@ -102,6 +121,54 @@ func (h *Handler) listClassGroups(c *gin.Context) {
 	principal, _ := middleware.Principal(c)
 	data, err := h.service.ListClassGroups(c.Request.Context(), principal, c.Query("academic_year_id"))
 	respond(c, http.StatusOK, "Kelas berhasil dimuat", data, err)
+}
+
+func (h *Handler) listClassMajors(c *gin.Context) {
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.ListClassMajors(c.Request.Context(), principal)
+	respond(c, http.StatusOK, "Jurusan berhasil dimuat", data, err)
+}
+
+func (h *Handler) createClassMajor(c *gin.Context) {
+	var body CreateClassMajorRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.CreateClassMajor(c.Request.Context(), principal, body)
+	respond(c, http.StatusCreated, "Jurusan berhasil dibuat", data, err)
+}
+
+func (h *Handler) updateClassMajor(c *gin.Context) {
+	id, err := request.RequireID(c, "classMajorID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	var body UpdateClassMajorRequest
+	if !bind(c, &body) {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.UpdateClassMajor(c.Request.Context(), principal, id, body)
+	respond(c, http.StatusOK, "Jurusan berhasil diperbarui", data, err)
+}
+
+func (h *Handler) deleteClassMajor(c *gin.Context) {
+	id, err := request.RequireID(c, "classMajorID")
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	err = h.service.DeleteClassMajor(c.Request.Context(), principal, id)
+	respond(c, http.StatusOK, "Jurusan berhasil dihapus", nil, err)
+}
+
+func (h *Handler) classGroupFormOptions(c *gin.Context) {
+	principal, _ := middleware.Principal(c)
+	data, err := h.service.ClassGroupFormOptions(c.Request.Context(), principal, c.Query("academic_year_id"))
+	respond(c, http.StatusOK, "Pilihan kelas berhasil dimuat", data, err)
 }
 
 func (h *Handler) classGroupOverview(c *gin.Context) {

@@ -1,6 +1,7 @@
 package academics
 
 import (
+	"fmt"
 	"strings"
 	"time"
 )
@@ -20,10 +21,39 @@ type ClassGroup struct {
 	AcademicYearID    string `gorm:"type:char(36);not null"`
 	Name              string `gorm:"size:80;not null"`
 	GradeLevel        int
+	MajorID           *string `gorm:"type:char(36);index"`
+	ClassNumber       *int
 	HomeroomTeacherID *string `gorm:"type:char(36);index"`
 	AcademicYear      AcademicYear
+	Major             ClassMajor `gorm:"foreignKey:MajorID"`
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+}
+
+type ClassMajor struct {
+	ID        string `gorm:"type:char(36);primaryKey"`
+	Code      string `gorm:"size:16;uniqueIndex;not null"`
+	Name      string `gorm:"size:120;not null"`
+	IsActive  bool   `gorm:"not null;default:true"`
+	CreatedAt time.Time
+	UpdatedAt time.Time
+}
+
+// FormatClassGroupName is the single label formatter used whenever a class is
+// created or edited from its structured attributes.
+func FormatClassGroupName(gradeLevel int, majorCode string, classNumber int) (string, error) {
+	grades := [...]string{"", "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII"}
+	if gradeLevel < 1 || gradeLevel >= len(grades) {
+		return "", fmt.Errorf("tingkat kelas harus berada pada rentang I–XII")
+	}
+	majorCode = strings.TrimSpace(majorCode)
+	if majorCode == "" {
+		return "", fmt.Errorf("kode jurusan wajib dipilih")
+	}
+	if classNumber < 1 {
+		return "", fmt.Errorf("nomor rombel harus berupa bilangan positif")
+	}
+	return fmt.Sprintf("%s %s %d", grades[gradeLevel], majorCode, classNumber), nil
 }
 
 type Subject struct {

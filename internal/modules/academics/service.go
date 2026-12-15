@@ -45,6 +45,7 @@ func mapDeleteError(err error, kind string) error {
 		messages := map[string]string{
 			"academic_year": "Tahun ajaran masih memiliki kelas atau course dan tidak dapat dihapus. Nonaktifkan tahun ajaran jika masih perlu disimpan.",
 			"class_group":   "Kelas masih memiliki course, siswa yang ditetapkan langsung, atau wali kelas dan tidak dapat dihapus.",
+			"class_major":   "Jurusan masih digunakan oleh kelas dan tidak dapat dihapus. Nonaktifkan jurusan jika masih perlu menyimpan kelas atau riwayatnya.",
 			"subject":       "Mata pelajaran masih digunakan oleh course dan tidak dapat dihapus.",
 			"course":        "Course masih memiliki anggota, soal atau ujian, materi, tugas, kuis, pengumuman, atau riwayat. Arsipkan course jika datanya masih diperlukan.",
 		}
@@ -118,9 +119,35 @@ func (s *Service) CreateClassGroup(ctx context.Context, actor authz.Principal, r
 	if err := requireAcademicManager(actor); err != nil {
 		return ClassGroupResponse{}, err
 	}
-	value := ClassGroup{ID: recordid.New(), AcademicYearID: request.AcademicYearID, Name: strings.TrimSpace(request.Name), GradeLevel: request.GradeLevel}
+	yearID, err := recordid.Normalize(strings.TrimSpace(request.AcademicYearID))
+	if err != nil {
+		return ClassGroupResponse{}, invalidClassGroupFields(map[string]string{"academic_year_id": "Pilih tahun ajaran yang valid."})
+	}
+	year, err := s.repository.FindAcademicYear(ctx, yearID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ClassGroupResponse{}, invalidClassGroupFields(map[string]string{"academic_year_id": "Tahun ajaran tidak ditemukan."})
+		}
+		return ClassGroupResponse{}, internalReadError(err)
+	}
+	major, majorID, classNumber, err := s.classGroupAttributes(ctx, request.GradeLevel, request.MajorID, request.ClassNumber, false)
+	if err != nil {
+		return ClassGroupResponse{}, err
+	}
+	name, _ := FormatClassGroupName(request.GradeLevel, major.Code, classNumber)
+	value := ClassGroup{
+		ID: recordid.New(), AcademicYearID: yearID, AcademicYear: year,
+		Name: name, GradeLevel: request.GradeLevel, MajorID: &majorID,
+		ClassNumber: &classNumber, Major: major,
+	}
 	if err := s.repository.CreateClassGroup(ctx, &value); err != nil {
-		return ClassGroupResponse{}, mapWriteError(err, "Kelas sudah tersedia pada tahun ajaran ini")
+		if errors.Is(err, ErrClassMajorInactive) {
+			return ClassGroupResponse{}, invalidClassGroupFields(map[string]string{"major_id": "Jurusan sudah dinonaktifkan. Pilih jurusan yang masih aktif."})
+		}
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return ClassGroupResponse{}, duplicateClassGroupError()
+		}
+		return ClassGroupResponse{}, mapWriteError(err, "Kombinasi kelas sudah digunakan pada tahun ajaran ini.")
 	}
 	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "class_group.created", EntityType: "class_group", EntityID: value.ID})
 	return toClassGroupResponse(value), nil
@@ -130,16 +157,78 @@ func (s *Service) UpdateClassGroup(ctx context.Context, actor authz.Principal, i
 	if err := requireAcademicManager(actor); err != nil {
 		return ClassGroupResponse{}, err
 	}
-	value := ClassGroup{Name: strings.TrimSpace(request.Name), GradeLevel: request.GradeLevel}
-	if value.Name == "" {
-		return ClassGroupResponse{}, apperror.New(http.StatusUnprocessableEntity, "INVALID_CLASS_GROUP", "Nama kelas wajib diisi")
+	existingMajorID, err := s.repository.ClassGroupMajorID(ctx, id)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ClassGroupResponse{}, apperror.New(http.StatusNotFound, "ACADEMIC_NOT_FOUND", "Data akademik tidak ditemukan")
+		}
+		return ClassGroupResponse{}, internalReadError(err)
+	}
+	allowInactiveMajor := existingMajorID != "" && recordid.Equivalent(existingMajorID, request.MajorID)
+	major, majorID, classNumber, err := s.classGroupAttributes(ctx, request.GradeLevel, request.MajorID, request.ClassNumber, allowInactiveMajor)
+	if err != nil {
+		return ClassGroupResponse{}, err
+	}
+	name, _ := FormatClassGroupName(request.GradeLevel, major.Code, classNumber)
+	value := ClassGroup{
+		Name: name, GradeLevel: request.GradeLevel, MajorID: &majorID,
+		ClassNumber: &classNumber, Major: major,
 	}
 	updated, err := s.repository.UpdateClassGroup(ctx, id, value)
 	if err != nil {
+		if errors.Is(err, ErrClassMajorInactive) {
+			return ClassGroupResponse{}, invalidClassGroupFields(map[string]string{"major_id": "Jurusan sudah dinonaktifkan. Pilih jurusan aktif untuk mengganti jurusan kelas."})
+		}
+		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			return ClassGroupResponse{}, duplicateClassGroupError()
+		}
 		return ClassGroupResponse{}, mapMutationError(err, "Kelas dengan nama tersebut sudah tersedia")
 	}
 	audit.RecordBestEffort(ctx, s.audit, audit.Record{ActorID: actor.UserID, Action: "class_group.updated", EntityType: "class_group", EntityID: id})
 	return toClassGroupResponse(updated), nil
+}
+
+func (s *Service) classGroupAttributes(ctx context.Context, gradeLevel int, rawMajorID string, classNumber int, allowInactiveMajor bool) (ClassMajor, string, int, error) {
+	if gradeLevel < 1 || gradeLevel > 12 {
+		return ClassMajor{}, "", 0, invalidClassGroupFields(map[string]string{"grade_level": "Pilih tingkat kelas I sampai XII."})
+	}
+	if classNumber < 1 || int64(classNumber) > 2147483647 {
+		return ClassMajor{}, "", 0, invalidClassGroupFields(map[string]string{"class_number": "Nomor rombel harus berupa bilangan positif."})
+	}
+	majorID, err := recordid.Normalize(strings.TrimSpace(rawMajorID))
+	if err != nil {
+		return ClassMajor{}, "", 0, invalidClassGroupFields(map[string]string{"major_id": "Pilih jurusan yang valid."})
+	}
+	var major ClassMajor
+	if allowInactiveMajor {
+		major, err = s.repository.FindClassMajorRecord(ctx, majorID)
+	} else {
+		major, err = s.repository.FindClassMajor(ctx, majorID)
+	}
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return ClassMajor{}, "", 0, invalidClassGroupFields(map[string]string{"major_id": "Jurusan tidak ditemukan atau sudah dinonaktifkan."})
+		}
+		return ClassMajor{}, "", 0, internalReadError(err)
+	}
+	if !major.IsActive && !allowInactiveMajor {
+		return ClassMajor{}, "", 0, invalidClassGroupFields(map[string]string{"major_id": "Jurusan sudah dinonaktifkan. Pilih jurusan yang masih aktif."})
+	}
+	return major, major.ID, classNumber, nil
+}
+
+func invalidClassGroupFields(fields map[string]string) error {
+	fieldErrors := make(map[string][]string, len(fields))
+	for field, message := range fields {
+		fieldErrors[field] = []string{message}
+	}
+	return apperror.WithFields(http.StatusUnprocessableEntity, "INVALID_CLASS_GROUP", "Periksa tingkat, jurusan, dan nomor rombel.", fieldErrors)
+}
+
+func duplicateClassGroupError() error {
+	return apperror.WithFields(http.StatusConflict, "CLASS_GROUP_COMBINATION_EXISTS", "Kombinasi kelas tersebut sudah digunakan pada tahun ajaran ini.", map[string][]string{
+		"class_number": {"Tingkat, jurusan, dan nomor rombel sudah dipakai pada tahun ajaran ini."},
+	})
 }
 
 func (s *Service) DeleteClassGroup(ctx context.Context, actor authz.Principal, id string) error {
@@ -164,6 +253,34 @@ func (s *Service) ListClassGroups(ctx context.Context, actor authz.Principal, ye
 	result := make([]ClassGroupResponse, len(values))
 	for i, value := range values {
 		result[i] = toClassGroupResponse(value)
+	}
+	return result, nil
+}
+
+func (s *Service) ClassGroupFormOptions(ctx context.Context, actor authz.Principal, academicYearID string) (ClassGroupFormOptionsResponse, error) {
+	if err := requireAcademicManager(actor); err != nil {
+		return ClassGroupFormOptionsResponse{}, err
+	}
+	if academicYearID != "" {
+		yearID, err := recordid.Normalize(strings.TrimSpace(academicYearID))
+		if err != nil {
+			return ClassGroupFormOptionsResponse{}, invalidClassGroupFields(map[string]string{"academic_year_id": "Pilih tahun ajaran yang valid."})
+		}
+		if _, err := s.repository.FindAcademicYear(ctx, yearID); err != nil {
+			if errors.Is(err, ErrNotFound) {
+				return ClassGroupFormOptionsResponse{}, invalidClassGroupFields(map[string]string{"academic_year_id": "Tahun ajaran tidak ditemukan."})
+			}
+			return ClassGroupFormOptionsResponse{}, internalReadError(err)
+		}
+		academicYearID = yearID
+	}
+	majors, numbers, err := s.repository.ClassGroupFormOptions(ctx, academicYearID)
+	if err != nil {
+		return ClassGroupFormOptionsResponse{}, internalReadError(err)
+	}
+	result := ClassGroupFormOptionsResponse{Majors: make([]ClassMajorResponse, 0, len(majors)), ClassNumbers: numbers}
+	for _, major := range majors {
+		result.Majors = append(result.Majors, toClassMajorResponse(major))
 	}
 	return result, nil
 }

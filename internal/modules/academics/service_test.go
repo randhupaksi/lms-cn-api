@@ -144,3 +144,41 @@ func TestCourseTitleUsesRelatedSubjectAndClass(t *testing.T) {
 		t.Fatalf("canonical title = %q", got)
 	}
 }
+
+func TestClassGroupLabelComesFromStructuredAttributes(t *testing.T) {
+	for _, test := range []struct {
+		grade  int
+		code   string
+		number int
+		want   string
+	}{
+		{10, "DKV", 1, "X DKV 1"},
+		{12, "PPLG", 2, "XII PPLG 2"},
+		{1, "MPLB", 4, "I MPLB 4"},
+	} {
+		got, err := FormatClassGroupName(test.grade, test.code, test.number)
+		if err != nil || got != test.want {
+			t.Errorf("FormatClassGroupName(%d, %q, %d) = %q, %v; want %q", test.grade, test.code, test.number, got, err, test.want)
+		}
+	}
+	for _, test := range []struct {
+		grade  int
+		code   string
+		number int
+	}{{0, "DKV", 1}, {13, "DKV", 1}, {10, "", 1}, {10, "DKV", 0}} {
+		if _, err := FormatClassGroupName(test.grade, test.code, test.number); err == nil {
+			t.Errorf("FormatClassGroupName(%d, %q, %d) should reject invalid attributes", test.grade, test.code, test.number)
+		}
+	}
+}
+
+func TestClassGroupResponseUsesCanonicalLabelWhenStructureExists(t *testing.T) {
+	majorID, classNumber := "synthetic-major", 2
+	response := toClassGroupResponse(ClassGroup{
+		ID: "stable-class-id", Name: "free form old name", GradeLevel: 12,
+		MajorID: &majorID, Major: ClassMajor{ID: majorID, Code: "PPLG", Name: "Program"}, ClassNumber: &classNumber,
+	})
+	if response.ID != "stable-class-id" || response.Name != "XII PPLG 2" || response.MajorCode != "PPLG" {
+		t.Fatalf("structured response = %#v", response)
+	}
+}
