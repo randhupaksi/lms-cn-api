@@ -123,10 +123,17 @@ func TestUserManagementMutations(t *testing.T) {
 		t.Fatalf("student class metadata did not match synthetic course enrollment: %+v", classFilteredStudents[0].ClassGroups)
 	}
 
+	studentIdentitySeed, err := strconv.ParseUint(suffix[:8], 16, 32)
+	if err != nil {
+		t.Fatalf("prepare synthetic student identity: %v", err)
+	}
+	studentNIS := fmt.Sprintf("%09d", studentIdentitySeed%1_000_000_000)
+	studentNISN := fmt.Sprintf("%010d", studentIdentitySeed+1)
 	updated, err := service.Update(ctx, actor, editableTeacher.ID, users.UpdateRequest{
-		Identifier:  editableTeacher.Identifier,
 		FullName:    "Synthetic Teacher Updated",
 		Role:        users.RoleStudent,
+		NIS:         &studentNIS,
+		NISN:        &studentNISN,
 		NewPassword: "Synthetic-new-password-2026",
 	})
 	if err != nil {

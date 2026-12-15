@@ -170,7 +170,9 @@ func (r *Repository) ReplaceParticipants(ctx context.Context, exam Exam, student
 		}
 		var eligibleStudentIDs []string
 		err := academics.CurrentStudentCourseRoster(tx, exam.CourseID).
-			Where("u.id IN ?", studentIDs).Pluck("u.id", &eligibleStudentIDs).Error
+			Where("u.id IN ?", studentIDs).
+			Select("u.id").
+			Pluck("u.id", &eligibleStudentIDs).Error
 		if err != nil {
 			return err
 		}

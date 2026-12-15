@@ -389,7 +389,7 @@ func (r *Repository) checkPlanConflicts(tx *gorm.DB, draft planDraft, excludePla
 		until = dateOnly(*draft.EffectiveUntil)
 	}
 	var existing []conflictRule
-	if err := tx.Raw(query, draft.EffectiveFrom, until, excludePlanID, excludePlanID, candidate.AcademicYearID).Scan(&existing).Error; err != nil {
+	if err := tx.Raw(query, dateSQLValue(draft.EffectiveFrom), dateSQLValue(until), excludePlanID, excludePlanID, candidate.AcademicYearID).Scan(&existing).Error; err != nil {
 		return err
 	}
 	for _, slot := range draft.Slots {
@@ -474,7 +474,7 @@ func (r *Repository) CreateHoliday(ctx context.Context, value SchoolHoliday) err
 			return err
 		}
 		var overlap int64
-		if err := tx.Table("school_holidays").Clauses(clause.Locking{Strength: "UPDATE"}).Where("is_active = 1 AND starts_on <= ? AND ends_on >= ?", value.EndsOn, value.StartsOn).Count(&overlap).Error; err != nil {
+		if err := tx.Table("school_holidays").Clauses(clause.Locking{Strength: "UPDATE"}).Where("is_active = 1 AND starts_on <= ? AND ends_on >= ?", dateSQLValue(value.EndsOn), dateSQLValue(value.StartsOn)).Count(&overlap).Error; err != nil {
 			return err
 		}
 		if overlap > 0 {
@@ -497,7 +497,7 @@ func (r *Repository) SetHolidayActive(ctx context.Context, id string, active boo
 		}
 		if active {
 			var overlap int64
-			if err := tx.Table("school_holidays").Where("id <> ? AND is_active = 1 AND starts_on <= ? AND ends_on >= ?", id, holiday.EndsOn, holiday.StartsOn).Count(&overlap).Error; err != nil {
+			if err := tx.Table("school_holidays").Where("id <> ? AND is_active = 1 AND starts_on <= ? AND ends_on >= ?", id, dateSQLValue(holiday.EndsOn), dateSQLValue(holiday.StartsOn)).Count(&overlap).Error; err != nil {
 				return err
 			}
 			if overlap > 0 {
@@ -696,7 +696,7 @@ func (r *Repository) SaveOverride(ctx context.Context, value ScheduleOverride, a
 			}
 		}
 		var holiday int64
-		if err := tx.Table("school_holidays").Clauses(clause.Locking{Strength: "UPDATE"}).Where("is_active=1 AND starts_on <= ? AND ends_on >= ?", value.OriginalDate, value.OriginalDate).Count(&holiday).Error; err != nil {
+		if err := tx.Table("school_holidays").Clauses(clause.Locking{Strength: "UPDATE"}).Where("is_active=1 AND starts_on <= ? AND ends_on >= ?", dateSQLValue(value.OriginalDate), dateSQLValue(value.OriginalDate)).Count(&holiday).Error; err != nil {
 			return err
 		}
 		if holiday > 0 {
@@ -714,7 +714,7 @@ func (r *Repository) SaveOverride(ctx context.Context, value ScheduleOverride, a
 				return ErrInvalidContext
 			}
 			var replacementHoliday int64
-			if err := tx.Table("school_holidays").Clauses(clause.Locking{Strength: "UPDATE"}).Where("is_active=1 AND starts_on <= ? AND ends_on >= ?", *value.ReplacementDate, *value.ReplacementDate).Count(&replacementHoliday).Error; err != nil {
+			if err := tx.Table("school_holidays").Clauses(clause.Locking{Strength: "UPDATE"}).Where("is_active=1 AND starts_on <= ? AND ends_on >= ?", dateSQLValue(*value.ReplacementDate), dateSQLValue(*value.ReplacementDate)).Count(&replacementHoliday).Error; err != nil {
 				return err
 			}
 			if replacementHoliday > 0 {
@@ -730,7 +730,7 @@ func (r *Repository) SaveOverride(ctx context.Context, value ScheduleOverride, a
 			}
 		}
 		var previous ScheduleOverride
-		lookupErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("slot_id=? AND original_date=?", value.SlotID, value.OriginalDate).First(&previous).Error
+		lookupErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("slot_id=? AND original_date=?", value.SlotID, dateSQLValue(value.OriginalDate)).First(&previous).Error
 		if lookupErr == nil && previous.Status == "active" {
 			return ErrDuplicate
 		}
@@ -903,7 +903,7 @@ func (r *Repository) TeacherOccurrences(ctx context.Context, teacherID string, f
 		TeacherIdentifier string     `gorm:"column:teacher_identifier"`
 		TeacherName       string     `gorm:"column:teacher_name"`
 	}
-	if err := r.db.WithContext(ctx).Raw(query, teacherID, until, from, until, from).Scan(&rows).Error; err != nil {
+	if err := r.db.WithContext(ctx).Raw(query, teacherID, dateSQLValue(until), dateSQLValue(from), dateSQLValue(until), dateSQLValue(from)).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	for _, row := range rows {
@@ -918,7 +918,7 @@ func (r *Repository) buildOccurrences(ctx context.Context, teacherID string, rul
 		StartsOn time.Time
 		EndsOn   time.Time
 	}
-	if err := r.db.WithContext(ctx).Table("school_holidays").Select("name, starts_on, ends_on").Where("is_active=1 AND starts_on <= ? AND ends_on >= ?", until, from).Scan(&holidays).Error; err != nil {
+	if err := r.db.WithContext(ctx).Table("school_holidays").Select("name, starts_on, ends_on").Where("is_active=1 AND starts_on <= ? AND ends_on >= ?", dateSQLValue(until), dateSQLValue(from)).Scan(&holidays).Error; err != nil {
 		return nil, err
 	}
 	isHoliday := func(date time.Time) string {
@@ -935,7 +935,7 @@ func (r *Repository) buildOccurrences(ctx context.Context, teacherID string, rul
 		for i, rule := range rules {
 			ids[i] = rule.Slot.ID
 		}
-		if err := r.db.WithContext(ctx).Where("slot_id IN ? AND status='active' AND original_date BETWEEN ? AND ?", ids, from, until).Find(&activeOverrides).Error; err != nil {
+		if err := r.db.WithContext(ctx).Where("slot_id IN ? AND status='active' AND original_date BETWEEN ? AND ?", ids, dateSQLValue(from), dateSQLValue(until)).Find(&activeOverrides).Error; err != nil {
 			return nil, err
 		}
 	}
@@ -1009,6 +1009,11 @@ func parseDate(value string) (time.Time, error) {
 	}
 	return dateOnly(parsed), nil
 }
+
+func dateSQLValue(value time.Time) string {
+	return dateOnly(value).Format("2006-01-02")
+}
+
 func dateOnly(value time.Time) time.Time {
 	local := value.In(jakartaLocation())
 	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, jakartaLocation())
@@ -1100,7 +1105,7 @@ func ensureOverrideNoConflict(tx *gorm.DB, slot any, value ScheduleOverride, tea
               AND sl.weekday=? AND p.effective_from<=? AND (p.effective_until IS NULL OR p.effective_until>=?)
               AND sl.starts_at<? AND sl.ends_at>?
               AND NOT EXISTS (SELECT 1 FROM course_schedule_overrides used WHERE used.slot_id=sl.id AND used.original_date=? AND used.status='active')`
-	if err := tx.Raw(query, candidate.YearID, candidate.ClassGroupID, teacherID, value.SlotID, weekday, targetDate, targetDate, end+":00", start+":00", targetDate).Scan(&conflicts).Error; err != nil {
+	if err := tx.Raw(query, candidate.YearID, candidate.ClassGroupID, teacherID, value.SlotID, weekday, dateSQLValue(targetDate), dateSQLValue(targetDate), end+":00", start+":00", dateSQLValue(targetDate)).Scan(&conflicts).Error; err != nil {
 		return err
 	}
 	var moved, substitutes int64
@@ -1110,7 +1115,7 @@ func ensureOverrideNoConflict(tx *gorm.DB, slot any, value ScheduleOverride, tea
 	             WHERE o.status='active' AND p.is_active=1 AND c.status='active' AND ay.status='active' AND c.academic_year_id=? AND (c.class_group_id=? OR p.teacher_id=?) AND o.override_type='rescheduled' AND o.replacement_date=?
 	               AND p.effective_from <= o.original_date AND (p.effective_until IS NULL OR p.effective_until >= o.original_date)
 	               AND o.replacement_starts_at<? AND o.replacement_ends_at>?`
-	if err := tx.Raw(query, candidate.YearID, candidate.ClassGroupID, teacherID, targetDate, end+":00", start+":00").Scan(&moved).Error; err != nil {
+	if err := tx.Raw(query, candidate.YearID, candidate.ClassGroupID, teacherID, dateSQLValue(targetDate), end+":00", start+":00").Scan(&moved).Error; err != nil {
 		return err
 	}
 	query = `SELECT COUNT(*) FROM course_schedule_overrides o JOIN course_schedule_slots sl ON sl.id=o.slot_id JOIN course_schedule_plans p ON p.id=sl.plan_id JOIN courses c ON c.id=p.course_id
@@ -1120,7 +1125,7 @@ func ensureOverrideNoConflict(tx *gorm.DB, slot any, value ScheduleOverride, tea
 	             WHERE o.status='active' AND p.is_active=1 AND c.status='active' AND ay.status='active' AND c.academic_year_id=? AND (c.class_group_id=? OR o.substitute_teacher_id=?) AND o.override_type='substitute' AND o.original_date=?
 	               AND p.effective_from <= o.original_date AND (p.effective_until IS NULL OR p.effective_until >= o.original_date)
 	               AND sl.starts_at<? AND sl.ends_at>?`
-	if err := tx.Raw(query, candidate.YearID, candidate.ClassGroupID, teacherID, targetDate, end+":00", start+":00").Scan(&substitutes).Error; err != nil {
+	if err := tx.Raw(query, candidate.YearID, candidate.ClassGroupID, teacherID, dateSQLValue(targetDate), end+":00", start+":00").Scan(&substitutes).Error; err != nil {
 		return err
 	}
 	if conflicts+moved+substitutes > 0 {
