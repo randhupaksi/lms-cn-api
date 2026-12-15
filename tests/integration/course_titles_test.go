@@ -3,20 +3,14 @@ package integration_test
 import (
 	"context"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	driver "github.com/go-sql-driver/mysql"
 	"github.com/google/uuid"
-	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 
 	"lms-cn-api/internal/authz"
-	"lms-cn-api/internal/database"
 	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/internal/modules/audit"
 	"lms-cn-api/internal/modules/exams"
@@ -29,34 +23,8 @@ type noopAuditRecorder struct{}
 
 func (noopAuditRecorder) Record(context.Context, audit.Record) error { return nil }
 
-func TestMySQLDerivedCourseTitlesFollowRelations(t *testing.T) {
-	dsn, ok := os.LookupEnv("LMS_INTEGRATION_TEST_DSN")
-	if !ok {
-		t.Skip("requires an isolated local database")
-	}
-	parsed, err := driver.ParseDSN(dsn)
-	if err != nil || parsed.Net != "tcp" || !strings.HasPrefix(parsed.Addr, "127.0.0.1:") || !strings.HasSuffix(parsed.DBName, "_test") {
-		t.Fatal("requires a disposable loopback database ending in _test")
-	}
-	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{
-		TranslateError: true,
-		Logger:         logger.Default.LogMode(logger.Silent),
-	})
-	if err != nil {
-		t.Fatal("cannot open isolated database")
-	}
-	pool, err := db.DB()
-	if err != nil {
-		t.Fatal("cannot access isolated database pool")
-	}
-	t.Cleanup(func() { _ = pool.Close() })
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if err := database.RunMigrations(ctx, db, filepath.Join("..", "..", "migrations")); err != nil {
-		t.Fatalf("apply migrations to isolated database: %v", err)
-	}
-
+func verifyDerivedCourseTitlesFollowRelations(t *testing.T, db *gorm.DB, ctx context.Context) {
+	t.Helper()
 	now := time.Now().UTC().Truncate(time.Second)
 	suffix := strings.ToUpper(uuid.NewString()[:8])
 	year := academics.AcademicYear{

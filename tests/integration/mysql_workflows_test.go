@@ -126,6 +126,9 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 	if err := database.RunMigrations(ctx, db, migrations); err != nil {
 		t.Fatalf("repeat migrations: %v", err)
 	}
+	t.Run("derived Course titles follow relations", func(t *testing.T) {
+		verifyDerivedCourseTitlesFollowRelations(t, db, ctx)
+	})
 
 	now := time.Now().UTC().Truncate(time.Second)
 	unique := uuid.NewString()[:12]
@@ -655,6 +658,15 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 		t.Fatalf("a published result should be private to its student: %v", err)
 	}
 	t.Run("compact record IDs restore and replay", func(t *testing.T) {
+		if baselineYearID == "" {
+			// The disposable DB may already be migrated by an earlier local run.
+			// Expand an existing fixture ID so the recovery rehearsal still runs.
+			expandedYearID, err := recordid.Expand(year.ID)
+			if err != nil {
+				t.Fatalf("prepare an existing fixture ID for restoration: %v", err)
+			}
+			baselineYearID = expandedYearID
+		}
 		if err := database.RestoreCompactRecordIDs(ctx, db); err != nil {
 			t.Fatalf("restore isolated compact IDs: %v", err)
 		}
