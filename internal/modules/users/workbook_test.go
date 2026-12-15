@@ -3,6 +3,7 @@ package users
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"strings"
@@ -13,6 +14,24 @@ import (
 
 	"github.com/xuri/excelize/v2"
 )
+
+func TestInvalidUserWorkbookPreviewUsesEmptyRowsArray(t *testing.T) {
+	preview, err := NewService(nil).PreviewUserWorkbook(
+		context.Background(),
+		authz.Principal{Role: string(RoleAdmin)},
+		UserWorkbookManaged,
+		[]byte("not an xlsx workbook"),
+	)
+	if err != nil {
+		t.Fatalf("preview invalid workbook: %v", err)
+	}
+	if preview.Rows == nil || len(preview.Rows) != 0 {
+		t.Fatalf("invalid preview rows = %#v, want an empty array", preview.Rows)
+	}
+	if len(preview.Errors) != 1 || preview.Errors[0].Field != "Workbook" {
+		t.Fatalf("invalid preview errors = %#v", preview.Errors)
+	}
+}
 
 func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 	const secretPassword = "Synthetic-password-2026"
@@ -26,12 +45,12 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 		t.Fatal("guide title and description should span the two guide columns")
 	}
 	input := openSyntheticWorkbook(t, template)
-	if got := strings.Join(input.GetSheetList(), "|"); got != "Panduan|Pengguna" {
+	if got := strings.Join(input.GetSheetList(), "|"); got != "Panduan|Pengguna|Referensi Kelas" {
 		t.Fatalf("import template should retain its guide and data sheets, got %q", got)
 	}
-	assertUserTableLayout(t, input, "Pengguna", "D")
+	assertUserTableLayout(t, input, "Pengguna", "G")
 	for cell, value := range map[string]any{
-		"A4": "Guru Uji Sintetis", "B4": "Synthetic.001", "C4": "teacher", "D4": secretPassword,
+		"A4": "Guru Uji Sintetis", "D4": "Synthetic.001", "E4": "teacher", "G4": secretPassword,
 	} {
 		if err := input.SetCellValue("Pengguna", cell, value); err != nil {
 			t.Fatalf("write synthetic import row: %v", err)
@@ -71,11 +90,11 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 		Role: RoleTeacher, Status: StatusActive,
 		CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}, {
-		ID: "synthetic-student", Identifier: "synthetic.002", FullName: "Siswa Uji Sintetis",
+		ID: "synthetic-student", Identifier: "cn260002", NIS: stringPointer("CN260002"), NISN: stringPointer("0260000002"), FullName: "Siswa Uji Sintetis",
 		Role: RoleStudent, Status: StatusActive, ClassGroupName: "XI PPLG 2", AcademicYearName: "2026/2027",
 		CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}, {
-		ID: "synthetic-unassigned", Identifier: "synthetic.003", FullName: "Siswa Belum Ditempatkan",
+		ID: "synthetic-unassigned", Identifier: "cn260003", NIS: stringPointer("CN260003"), NISN: stringPointer("0260000003"), FullName: "Siswa Belum Ditempatkan",
 		Role: RoleStudent, Status: StatusActive,
 		CreatedAt: createdAt, UpdatedAt: updatedAt,
 	}})
@@ -94,7 +113,7 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 	if got := strings.Join(output.GetSheetList(), "|"); got != "Pengguna" {
 		t.Fatalf("user report export should contain only its data sheet, got %q", got)
 	}
-	assertUserTableLayout(t, output, "Pengguna", "G")
+	assertUserTableLayout(t, output, "Pengguna", "I")
 	exportRows, err := output.GetRows("Pengguna")
 	if err != nil {
 		t.Fatalf("read synthetic export: %v", err)
@@ -102,17 +121,17 @@ func TestSyntheticUserWorkbookRoundTripKeepsPasswordPrivate(t *testing.T) {
 	if len(exportRows) < 4 || strings.Join(exportRows[2], "|") != strings.Join(userExportHeaders, "|") {
 		t.Fatalf("unexpected export header contract: %#v", exportRows)
 	}
-	if got := exportRows[3]; len(got) != len(userExportHeaders) || got[3] != "" || got[5] != "2026-12-08 01:30" || got[6] != "2026-12-08 08:15" {
+	if got := exportRows[3]; len(got) != len(userExportHeaders) || got[3] != "synthetic.001" || got[7] != "2026-12-08 01:30" || got[8] != "2026-12-08 08:15" {
 		t.Fatalf("export dates should be formatted in WIB: %#v", got)
 	}
-	if got := exportRows[4]; len(got) != len(userExportHeaders) || got[3] != "XI PPLG 2 · 2026/2027" {
-		t.Fatalf("student export should use the direct administrative class assignment and year: %#v", got)
+	if got := exportRows[4]; len(got) != len(userExportHeaders) || got[1] != "CN260002" || got[2] != "0260000002" || got[3] != "" || got[5] != "XI PPLG 2" {
+		t.Fatalf("student export should use the direct administrative class label: %#v", got)
 	}
-	if got := exportRows[5]; len(got) != len(userExportHeaders) || got[3] != "" {
+	if got := exportRows[5]; len(got) != len(userExportHeaders) || got[3] != "" || got[5] != "" {
 		t.Fatalf("unassigned students should have a blank class cell: %#v", got)
 	}
 	if _, err := parseUserWorkbook(export); err == nil {
-		t.Fatal("six-column user report should remain distinct from the four-column import template")
+		t.Fatal("user report export should remain distinct from the import template")
 	}
 	styles := zipEntry(t, export, "xl/styles.xml")
 	if !bytes.Contains(styles, []byte("Calibri")) || !bytes.Contains(styles, []byte(`val="11"`)) {
@@ -191,10 +210,22 @@ func TestUserWorkbookTemplateRoleDropdownMatchesScope(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read %s role validation: %v", test.scope, err)
 			}
-			if len(validations) != 1 || validations[0].Sqref != "C4:C203" || validations[0].Type != "list" {
+			if len(validations) != 2 {
 				t.Fatalf("unexpected %s role validation: %#v", test.scope, validations)
 			}
-			formula := strings.ToLower(validations[0].Formula1)
+			var roleValidation, classValidation *excelize.DataValidation
+			for index := range validations {
+				switch validations[index].Sqref {
+				case "E4:E203":
+					roleValidation = validations[index]
+				case "F4:F203":
+					classValidation = validations[index]
+				}
+			}
+			if roleValidation == nil || roleValidation.Type != "list" || classValidation == nil || classValidation.Type != "list" || classValidation.Formula1 != "=ClassOptions" {
+				t.Fatalf("unexpected %s role/class validations: %#v", test.scope, validations)
+			}
+			formula := strings.ToLower(roleValidation.Formula1)
 			for _, role := range test.roles {
 				if !strings.Contains(formula, strings.ToLower(role)) {
 					t.Errorf("%s dropdown is missing role %q: %q", test.scope, role, validations[0].Formula1)
@@ -205,7 +236,7 @@ func TestUserWorkbookTemplateRoleDropdownMatchesScope(t *testing.T) {
 					t.Errorf("%s dropdown must not contain role %q: %q", test.scope, role, validations[0].Formula1)
 				}
 			}
-			guide, err := file.GetCellValue("Panduan", "B8")
+			guide, err := file.GetCellValue("Panduan", "B11")
 			if err != nil {
 				t.Fatalf("read %s role guidance: %v", test.scope, err)
 			}
@@ -221,6 +252,93 @@ func TestUserWorkbookTemplateRoleDropdownMatchesScope(t *testing.T) {
 	}
 }
 
+func TestUserWorkbookClassDropdownUsesSelectedYearOptions(t *testing.T) {
+	data, err := userWorkbookTemplateForActorWithClasses(UserWorkbookManaged, string(RoleAdmin), "2026/2027", []UserWorkbookClassGroupOption{{
+		ID: "synthetic-class-x-dkv-1", Name: "X DKV 1",
+	}})
+	if err != nil {
+		t.Fatalf("create class-scoped workbook: %v", err)
+	}
+	file := openSyntheticWorkbook(t, data)
+	defer file.Close()
+
+	if got, err := file.GetCellValue("Panduan", "B2"); err != nil || !strings.Contains(got, "2026/2027") {
+		t.Fatalf("guide should state the selected year, got %q err=%v", got, err)
+	}
+	if got, err := file.GetCellValue("Referensi Kelas", "A2"); err != nil || got != "X DKV 1" {
+		t.Fatalf("class reference should contain the canonical label, got %q err=%v", got, err)
+	}
+	validations, err := file.GetDataValidations("Pengguna")
+	if err != nil {
+		t.Fatalf("read workbook validations: %v", err)
+	}
+	for _, validation := range validations {
+		if validation.Sqref == "F4:F203" && validation.Formula1 == "=ClassOptions" {
+			return
+		}
+	}
+	t.Fatalf("Kelas column should use the year-scoped class dropdown: %#v", validations)
+}
+
+func TestWorkbookClassAssignmentsResolveOnlySelectedYearOptions(t *testing.T) {
+	tests := []struct {
+		name            string
+		row             userImportRow
+		classes         []UserWorkbookClassGroupOption
+		hasAcademicYear bool
+		wantID          string
+		wantError       string
+	}{
+		{
+			name:            "selected year label maps to stable class ID",
+			row:             userImportRow{row: 4, className: "X DKV 1", roleValue: "student"},
+			classes:         []UserWorkbookClassGroupOption{{ID: "synthetic-selected-year-class", Name: "X DKV 1"}},
+			hasAcademicYear: true, wantID: "synthetic-selected-year-class",
+		},
+		{
+			name:            "unknown class rejected per row",
+			row:             userImportRow{row: 5, className: "X DKV 9", roleValue: "student"},
+			hasAcademicYear: true, wantError: "tidak dikenal",
+		},
+		{
+			name:            "ambiguous class rejected per row",
+			row:             userImportRow{row: 6, className: "X DKV 1", roleValue: "student"},
+			classes:         []UserWorkbookClassGroupOption{{ID: "synthetic-class-a", Name: "X DKV 1"}, {ID: "synthetic-class-b", Name: "X DKV 1"}},
+			hasAcademicYear: true, wantError: "ambigu",
+		},
+		{
+			name:      "class without selected year rejected per row",
+			row:       userImportRow{row: 7, className: "X DKV 1", roleValue: "student"},
+			classes:   []UserWorkbookClassGroupOption{{ID: "synthetic-class", Name: "X DKV 1"}},
+			wantError: "tahun ajaran",
+		},
+		{
+			name:            "nonstudent cannot be assigned a class",
+			row:             userImportRow{row: 8, className: "X DKV 1", roleValue: "teacher"},
+			classes:         []UserWorkbookClassGroupOption{{ID: "synthetic-class", Name: "X DKV 1"}},
+			hasAcademicYear: true, wantError: "hanya boleh diisi",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			rows := []userImportRow{test.row}
+			rowErrors := validateWorkbookClassAssignments(rows, test.classes, test.hasAcademicYear)
+			if rows[0].classGroupID != test.wantID {
+				t.Fatalf("resolved class ID = %q, want %q", rows[0].classGroupID, test.wantID)
+			}
+			if test.wantError == "" {
+				if len(rowErrors[0]) != 0 {
+					t.Fatalf("unexpected class errors: %#v", rowErrors[0])
+				}
+				return
+			}
+			if len(rowErrors[0]) != 1 || !strings.Contains(strings.ToLower(rowErrors[0][0].Message), test.wantError) || rowErrors[0][0].Row != test.row.row || rowErrors[0][0].Field != "Kelas" {
+				t.Fatalf("expected row-level Kelas error containing %q, got %#v", test.wantError, rowErrors[0])
+			}
+		})
+	}
+}
+
 func TestUserWorkbookReportsTypedDuplicateAndForbiddenRoleRows(t *testing.T) {
 	template, err := userWorkbookTemplate(UserWorkbookManaged)
 	if err != nil {
@@ -228,9 +346,9 @@ func TestUserWorkbookReportsTypedDuplicateAndForbiddenRoleRows(t *testing.T) {
 	}
 	file := openSyntheticWorkbook(t, template)
 	for cell, value := range map[string]any{
-		"A4": "Guru Pertama Sintetis", "B4": "synthetic.duplicate", "C4": "teacher", "D4": "Synthetic-password-2026",
-		"A5": "Akun Istimewa Sintetis", "B5": 20261234, "C5": "principal", "D5": "Synthetic-password-2026",
-		"A6": "Guru Duplikat Sintetis", "B6": "SYNTHETIC.DUPLICATE", "C6": "teacher", "D6": "Synthetic-password-2026",
+		"A4": "Guru Pertama Sintetis", "D4": "synthetic.duplicate", "E4": "teacher", "G4": "Synthetic-password-2026",
+		"A5": "Akun Istimewa Sintetis", "D5": 20261234, "E5": "principal", "G5": "Synthetic-password-2026",
+		"A6": "Guru Duplikat Sintetis", "D6": "SYNTHETIC.DUPLICATE", "E6": "teacher", "G6": "Synthetic-password-2026",
 	} {
 		if err := file.SetCellValue("Pengguna", cell, value); err != nil {
 			t.Fatal(err)
@@ -268,6 +386,136 @@ func TestUserWorkbookReportsTypedDuplicateAndForbiddenRoleRows(t *testing.T) {
 		t.Fatalf("expected row-level duplicate and role errors, got %#v", preview.Errors)
 	}
 }
+
+func TestStudentWorkbookKeepsLeadingZeroesAndRejectsLegacyIdentifierAsNIS(t *testing.T) {
+	template, err := userWorkbookTemplate(UserWorkbookManaged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := openSyntheticWorkbook(t, template)
+	for cell, value := range map[string]any{
+		"A4": "Siswa Uji Sintetis", "B4": "0001234567", "C4": "0123456789",
+		"E4": "student", "F4": "X DKV 1", "G4": "Synthetic-password-2026",
+	} {
+		if err := file.SetCellValue("Pengguna", cell, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buffer, err := file.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = file.Close()
+	rows, err := parseUserWorkbook(buffer.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	classErrors := validateWorkbookClassAssignments(rows, []UserWorkbookClassGroupOption{{ID: "synthetic-x-dkv-1", Name: "X DKV 1"}}, true)
+	if len(classErrors[0]) != 0 || rows[0].classGroupID != "synthetic-x-dkv-1" {
+		t.Fatalf("student workbook class label should resolve to its stable class ID: rows=%#v errors=%#v", rows, classErrors)
+	}
+	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	preview := validateUserImportRows(admin, UserWorkbookManaged, rows, map[string]struct{}{})
+	if !preview.Valid || rows[0].nis != "0001234567" || rows[0].nisn != "0123456789" || preview.Rows[0].Identifier != "" {
+		t.Fatalf("student workbook should preserve text identities and hide username: rows=%#v preview=%#v", rows, preview)
+	}
+	if preview.Rows[0].NIS != "0001234567" || preview.Rows[0].NISN != "0123456789" || preview.Rows[0].ClassName != "X DKV 1" {
+		t.Fatalf("student preview lost leading zeroes: %#v", preview.Rows[0])
+	}
+
+	legacy := excelize.NewFile()
+	if err := legacy.SetSheetName("Sheet1", "Pengguna"); err != nil {
+		t.Fatal(err)
+	}
+	for column, value := range legacyUserImportHeaders {
+		cell, _ := excelize.CoordinatesToCellName(column+1, 3)
+		if err := legacy.SetCellValue("Pengguna", cell, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for cell, value := range map[string]any{
+		"A4": "Siswa Lama Sintetis", "B4": "legacy.student", "C4": "student", "D4": "Synthetic-password-2026",
+	} {
+		if err := legacy.SetCellValue("Pengguna", cell, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	legacyBuffer, err := legacy.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = legacy.Close()
+	legacyRows, err := parseUserWorkbook(legacyBuffer.Bytes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyPreview := validateUserImportRows(admin, UserWorkbookManaged, legacyRows, map[string]struct{}{})
+	if legacyPreview.Valid || legacyRows[0].nis != "" || legacyRows[0].identifier != "legacy.student" || legacyPreview.Rows[0].Identifier != "" {
+		t.Fatalf("legacy username must not be converted to NIS: rows=%#v preview=%#v", legacyRows, legacyPreview)
+	}
+	foundExplicitMessage := false
+	for _, rowErr := range legacyPreview.Errors {
+		if rowErr.Field == "NIS" && strings.Contains(rowErr.Message, "tidak ditafsirkan sebagai NIS") {
+			foundExplicitMessage = true
+		}
+	}
+	if !foundExplicitMessage {
+		t.Fatalf("legacy student should get an explicit template update error: %#v", legacyPreview.Errors)
+	}
+}
+
+func TestStudentIdentityLengthAndSeparateDuplicateValidation(t *testing.T) {
+	if got := studentIdentityErrors("12345678901", "12345678901", true); len(got) != 2 {
+		t.Fatalf("both identities over ten characters should fail: %#v", got)
+	}
+	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}
+	rows := []userImportRow{
+		{row: 4, fullName: "Siswa Satu", nis: "NIS-0001", nisn: "0000000001", roleValue: "student", temporaryPass: "Synthetic-password-2026"},
+		{row: 5, fullName: "Siswa Dua", nis: "nis-0001", nisn: "0000000002", roleValue: "student", temporaryPass: "Synthetic-password-2026"},
+	}
+	preview := validateUserImportRows(admin, UserWorkbookManaged, rows, map[string]struct{}{})
+	if preview.Valid || !hasWorkbookError(preview.Errors, "NIS", "duplikat") || hasWorkbookError(preview.Errors, "NISN", "duplikat") {
+		t.Fatalf("NIS uniqueness should be independent from NISN uniqueness: %#v", preview.Errors)
+	}
+	rows[1].nis, rows[1].nisn = "NIS-0002", "0000000001"
+	preview = validateUserImportRows(admin, UserWorkbookManaged, rows, map[string]struct{}{})
+	if preview.Valid || !hasWorkbookError(preview.Errors, "NISN", "duplikat") || hasWorkbookError(preview.Errors, "NIS", "duplikat") {
+		t.Fatalf("NISN uniqueness should be independent from NIS uniqueness: %#v", preview.Errors)
+	}
+}
+
+func TestStudentIdentityResponsesAreScoped(t *testing.T) {
+	user := User{ID: "synthetic-student", Identifier: "legacy.student", FullName: "Siswa Sintetis", Role: RoleStudent, NIS: stringPointer("001234"), NISN: stringPointer("0123456789")}
+	shared, err := json.Marshal(ToResponse(user))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ToResponse(user).Identifier != "" || bytes.Contains(shared, []byte("001234")) || bytes.Contains(shared, []byte("0123456789")) {
+		t.Fatalf("shared roster response exposed private student identifiers: %s", shared)
+	}
+	legacy := ToResponse(User{ID: "synthetic-legacy", Identifier: "legacy.student", Role: RoleStudent})
+	if legacy.Identifier != "legacy.student" {
+		t.Fatal("legacy student identifier should remain available until NIS is verified")
+	}
+	self, err := json.Marshal(ToSelfResponse(user))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(self, []byte("001234")) || !bytes.Contains(self, []byte("0123456789")) {
+		t.Fatalf("student self response should include its own identities: %s", self)
+	}
+}
+
+func hasWorkbookError(errors []UserImportRowError, field, fragment string) bool {
+	for _, rowErr := range errors {
+		if rowErr.Field == field && strings.Contains(strings.ToLower(rowErr.Message), strings.ToLower(fragment)) {
+			return true
+		}
+	}
+	return false
+}
+
+func stringPointer(value string) *string { return &value }
 
 func TestUserWorkbookScopeDoesNotExpandRoleAssignment(t *testing.T) {
 	admin := authz.Principal{UserID: "synthetic-admin", Role: string(RoleAdmin)}

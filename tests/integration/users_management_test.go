@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -242,12 +243,30 @@ func TestUserWorkbookImportStoresCanonicalRoles(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: open template: %v", test.scope, err)
 		}
-		expected := make(map[string]users.Role, len(test.labels))
+		type expectedAccount struct {
+			field string
+			value string
+			role  users.Role
+		}
+		expected := make([]expectedAccount, 0, len(test.labels))
 		row := 4
 		for label, role := range test.labels {
-			identifier := fmt.Sprintf("synthetic.%s.%s", role, suffix)
-			expected[identifier] = role
-			values := []any{"Akun Impor Sintetis", identifier, label, "Synthetic-password-2026"}
+			values := []any{"Akun Impor Sintetis", "", "", "", label, "", "Synthetic-password-2026"}
+			if role == users.RoleStudent {
+				numericSuffix, err := strconv.ParseUint(suffix[:9], 16, 64)
+				if err != nil {
+					t.Fatalf("parse synthetic identity suffix: %v", err)
+				}
+				numericID := fmt.Sprintf("%09d", numericSuffix%1_000_000_000)
+				nis := "N" + numericID
+				values[1] = nis
+				values[2] = "0" + numericID
+				expected = append(expected, expectedAccount{field: "nis", value: nis, role: role})
+			} else {
+				identifier := fmt.Sprintf("synthetic.%s.%s", role, suffix)
+				values[3] = identifier
+				expected = append(expected, expectedAccount{field: "identifier", value: identifier, role: role})
+			}
 			if err := workbook.SetSheetRow("Pengguna", fmt.Sprintf("A%d", row), &values); err != nil {
 				t.Fatalf("%s: write row: %v", test.scope, err)
 			}
@@ -268,13 +287,13 @@ func TestUserWorkbookImportStoresCanonicalRoles(t *testing.T) {
 		if summary.Imported != len(expected) {
 			t.Fatalf("%s: imported %d accounts, want %d", test.scope, summary.Imported, len(expected))
 		}
-		for identifier, role := range expected {
+		for _, want := range expected {
 			var stored users.User
-			if err := fixture.First(&stored, "identifier = ?", identifier).Error; err != nil {
-				t.Fatalf("%s: read imported %s account: %v", test.scope, role, err)
+			if err := fixture.First(&stored, want.field+" = ?", want.value).Error; err != nil {
+				t.Fatalf("%s: read imported %s account: %v", test.scope, want.role, err)
 			}
-			if stored.Role != role || !stored.MustChangePassword {
-				t.Fatalf("%s: stored role=%q must_change_password=%v, want %q and true", test.scope, stored.Role, stored.MustChangePassword, role)
+			if stored.Role != want.role || !stored.MustChangePassword {
+				t.Fatalf("%s: stored role=%q must_change_password=%v, want %q and true", test.scope, stored.Role, stored.MustChangePassword, want.role)
 			}
 		}
 	}

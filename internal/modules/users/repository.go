@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"lms-cn-api/internal/modules/audit"
+	"lms-cn-api/pkg/recordid"
 	"strings"
 	"time"
 
@@ -47,6 +48,22 @@ func (r *Repository) ClassGroupExists(ctx context.Context, id string) (bool, err
 	return err == nil, err
 }
 
+func (r *Repository) ClassGroupMatchesMajor(ctx context.Context, classGroupID, majorID string, allowInactiveMajor bool) (bool, error) {
+	majorIDs, err := recordid.LookupValues(majorID)
+	if err != nil {
+		return false, err
+	}
+	query := r.db.WithContext(ctx).Table("class_groups cg").
+		Joins("JOIN class_majors cm ON cm.id = cg.major_id").
+		Where("cg.id = ? AND cm.id IN ?", classGroupID, majorIDs)
+	if !allowInactiveMajor {
+		query = query.Where("cm.is_active = ?", true)
+	}
+	var count int64
+	err = query.Count(&count).Error
+	return count > 0, err
+}
+
 func ensureClassGroupExists(db *gorm.DB, id string) error {
 	var classGroup struct {
 		ID string
@@ -66,7 +83,7 @@ func (r *Repository) CreateImported(ctx context.Context, actorID string, records
 		auditService := audit.NewService(tx)
 		for _, record := range records {
 			if err := tx.Create(&record.user).Error; err != nil {
-				return &userImportCreateError{row: record.row, cause: err}
+				return &userImportCreateError{row: record.row, user: record.user, cause: err}
 			}
 			if err := auditService.Record(ctx, audit.Record{
 				ActorID: actorID, Action: "user.created", EntityType: "user", EntityID: record.user.ID,
@@ -97,6 +114,53 @@ func (r *Repository) FindByIdentifier(ctx context.Context, identifier string) (U
 	return user, err
 }
 
+// FindForLogin resolves student NIS first and retains the old identifier only
+// for legacy students whose NIS has not yet been verified and recorded.
+func (r *Repository) FindForLogin(ctx context.Context, login string) (User, error) {
+	trimmed := strings.TrimSpace(login)
+	var user User
+	err := r.db.WithContext(ctx).Where("role = ? AND nis = ?", RoleStudent, trimmed).First(&user).Error
+	if err == nil {
+		return user, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return User{}, err
+	}
+	err = r.db.WithContext(ctx).
+		Where("identifier = ? AND (role <> ? OR nis IS NULL)", normalizeIdentifier(trimmed), RoleStudent).
+		First(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return User{}, ErrNotFound
+	}
+	return user, err
+}
+
+// StudentIdentityConflict checks both unique columns independently. The SQL
+// constraints remain the concurrency-safe source of truth for writes.
+func (r *Repository) StudentIdentityConflict(ctx context.Context, nis, nisn *string, excludeID string) (string, error) {
+	for _, item := range []struct {
+		field string
+		value *string
+	}{{"nis", nis}, {"nisn", nisn}} {
+		if item.value == nil || strings.TrimSpace(*item.value) == "" {
+			continue
+		}
+		query := r.db.WithContext(ctx).Model(&User{}).Select("id").Where(item.field+" = ?", strings.TrimSpace(*item.value))
+		if excludeID != "" {
+			query = query.Where("id <> ?", excludeID)
+		}
+		var id string
+		err := query.Limit(1).Scan(&id).Error
+		if err != nil {
+			return "", err
+		}
+		if id != "" {
+			return item.field, nil
+		}
+	}
+	return "", nil
+}
+
 func (r *Repository) List(ctx context.Context, page pagination.Request, search, role string, actorRole Role, scope, classGroupID string) ([]User, int64, error) {
 	query := r.db.WithContext(ctx).Model(&User{})
 	switch actorRole {
@@ -113,7 +177,7 @@ func (r *Repository) List(ctx context.Context, page pagination.Request, search, 
 	}
 	if search = strings.TrimSpace(search); search != "" {
 		like := "%" + search + "%"
-		query = query.Where("identifier LIKE ? OR full_name LIKE ?", like, like)
+		query = query.Where("(users.identifier LIKE ? OR users.full_name LIKE ? OR users.nis LIKE ? OR users.nisn LIKE ?)", like, like, like, like)
 	}
 	if role == "teaching_staff" {
 		query = query.Where("role IN ?", []Role{RoleTeacher, RoleCurriculum})
@@ -166,9 +230,37 @@ func (r *Repository) StudentClassGroups(ctx context.Context, studentIDs []string
 	return result, nil
 }
 
+type UserWorkbookClassGroupOption struct {
+	ID   string
+	Name string
+}
+
+func (r *Repository) UserWorkbookClassGroups(ctx context.Context, academicYearID string) ([]UserWorkbookClassGroupOption, string, error) {
+	if strings.TrimSpace(academicYearID) == "" {
+		return nil, "", ErrNotFound
+	}
+	var year struct{ Name string }
+	result := r.db.WithContext(ctx).Table("academic_years").Select("name").Where("id = ?", academicYearID).Limit(1).Scan(&year)
+	if result.Error != nil {
+		return nil, "", result.Error
+	}
+	if result.RowsAffected == 0 {
+		return nil, "", ErrNotFound
+	}
+	var classes []UserWorkbookClassGroupOption
+	err := r.db.WithContext(ctx).Table("class_groups").Select("id, name").
+		Where("academic_year_id = ? AND major_id IS NOT NULL AND class_number IS NOT NULL", academicYearID).
+		Order("grade_level ASC, major_id ASC, class_number ASC, name ASC").Find(&classes).Error
+	return classes, year.Name, err
+}
+
 func (r *Repository) ListForWorkbook(ctx context.Context, actorRole string, scope UserWorkbookScope, search, role string, limit int) ([]UserWorkbookExportRow, error) {
+	return r.ListForWorkbookForYear(ctx, actorRole, scope, search, role, "", limit)
+}
+
+func (r *Repository) ListForWorkbookForYear(ctx context.Context, actorRole string, scope UserWorkbookScope, search, role, academicYearID string, limit int) ([]UserWorkbookExportRow, error) {
 	query := r.db.WithContext(ctx).Table("users").
-		Select("users.id, users.identifier, users.full_name, users.role, users.status, users.created_at, users.updated_at, COALESCE(class_groups.name, '') AS class_group_name, COALESCE(academic_years.name, '') AS academic_year_name").
+		Select("users.id, users.identifier, users.nis, users.nisn, users.full_name, users.role, users.status, users.created_at, users.updated_at, COALESCE(class_groups.name, '') AS class_group_name, COALESCE(academic_years.name, '') AS academic_year_name").
 		Joins("LEFT JOIN class_groups ON class_groups.id = users.class_group_id").
 		Joins("LEFT JOIN academic_years ON academic_years.id = class_groups.academic_year_id")
 	if scope == UserWorkbookManaged {
@@ -178,9 +270,12 @@ func (r *Repository) ListForWorkbook(ctx context.Context, actorRole string, scop
 		}
 		query = query.Where("users.role IN ?", roles)
 	}
+	if academicYearID != "" {
+		query = query.Where("(users.role <> ? OR users.class_group_id IS NULL OR class_groups.academic_year_id = ?)", RoleStudent, academicYearID)
+	}
 	if search = strings.TrimSpace(search); search != "" {
 		like := "%" + search + "%"
-		query = query.Where("users.identifier LIKE ? OR users.full_name LIKE ?", like, like)
+		query = query.Where("(users.identifier LIKE ? OR users.full_name LIKE ? OR users.nis LIKE ? OR users.nisn LIKE ?)", like, like, like, like)
 	}
 	if role != "" {
 		query = query.Where("users.role = ?", role)
@@ -204,6 +299,29 @@ func (r *Repository) ExistingIdentifiers(ctx context.Context, identifiers []stri
 		existing[normalizeIdentifier(user.Identifier)] = struct{}{}
 	}
 	return existing, nil
+}
+
+func (r *Repository) ExistingStudentIdentities(ctx context.Context, nises, nisns []string) (map[string]struct{}, map[string]struct{}, error) {
+	existingNIS, existingNISN := make(map[string]struct{}, len(nises)), make(map[string]struct{}, len(nisns))
+	if len(nises) > 0 {
+		var values []string
+		if err := r.db.WithContext(ctx).Model(&User{}).Select("nis").Where("nis IN ?", nises).Scan(&values).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, value := range values {
+			existingNIS[identityKey(value)] = struct{}{}
+		}
+	}
+	if len(nisns) > 0 {
+		var values []string
+		if err := r.db.WithContext(ctx).Model(&User{}).Select("nisn").Where("nisn IN ?", nisns).Scan(&values).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, value := range values {
+			existingNISN[identityKey(value)] = struct{}{}
+		}
+	}
+	return existingNIS, existingNISN, nil
 }
 
 // Mutate serializes privileged-account changes and revokes sessions atomically.

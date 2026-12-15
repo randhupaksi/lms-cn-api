@@ -35,8 +35,24 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 	if err := requireCreateRole(actor, request.Role); err != nil {
 		return Response{}, err
 	}
+	if err := validateCreateRequest(request); err != nil {
+		return Response{}, err
+	}
+	userID := recordid.New()
+	identifier := normalizeIdentifier(request.Identifier)
+	var nis, nisn *string
+	if request.Role == RoleStudent {
+		cleanNIS, cleanNISN := strings.TrimSpace(request.NIS), strings.TrimSpace(request.NISN)
+		nis, nisn = &cleanNIS, &cleanNISN
+		// The required compatibility column is opaque; student login resolves
+		// through NIS and never treats this value as a verified student number.
+		identifier = "siswa." + strings.ReplaceAll(userID, "-", "")
+	}
 	classGroupID, err := validateClassAssignment(actor.Role, request.Role, request.ClassGroupID)
 	if err != nil {
+		return Response{}, err
+	}
+	if err := s.repository.validateClassGroupMajor(ctx, classGroupID, request.MajorID, false); err != nil {
 		return Response{}, err
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(request.TemporaryPassword), bcrypt.DefaultCost)
@@ -44,7 +60,7 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 		return Response{}, apperror.Wrap(http.StatusInternalServerError, "PASSWORD_HASH_FAILED", "Gagal menyiapkan credential", err)
 	}
 	user := User{
-		ID: recordid.New(), Identifier: normalizeIdentifier(request.Identifier),
+		ID: userID, Identifier: identifier, NIS: nis, NISN: nisn,
 		FullName: strings.TrimSpace(request.FullName), Role: request.Role,
 		Status: StatusActive, PasswordHash: string(hash), MustChangePassword: true,
 	}
@@ -60,6 +76,11 @@ func (s *Service) Create(ctx context.Context, actor authz.Principal, request Cre
 			return Response{}, invalidClassGroupAssignment("Pilih rombel yang berada dalam tahun ajaran aktif.")
 		}
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			if request.Role == RoleStudent {
+				if field, conflictErr := s.repository.StudentIdentityConflict(ctx, nis, nisn, ""); conflictErr == nil && field != "" {
+					return Response{}, studentIdentityConflict(field)
+				}
+			}
 			return Response{}, apperror.New(http.StatusConflict, "IDENTIFIER_EXISTS", "Identifier sudah digunakan")
 		}
 		return Response{}, apperror.Wrap(http.StatusInternalServerError, "USER_CREATE_FAILED", "Gagal membuat pengguna", err)
@@ -198,6 +219,11 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 			return apperror.New(http.StatusConflict, "SELF_DEACTIVATION_DENIED", "Akun sendiri tidak dapat dinonaktifkan")
 		}
 		if request.Identifier != "" {
+			if request.Role == RoleStudent || (request.Role == "" && user.Role == RoleStudent) {
+				return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Perbarui identitas siswa melalui NIS dan NISN.", map[string][]string{
+					"identifier": {"Untuk akun siswa, gunakan NIS dan NISN."},
+				})
+			}
 			user.Identifier = normalizeIdentifier(request.Identifier)
 		}
 		if request.FullName != "" {
@@ -215,7 +241,26 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 			}
 			metadata["role_from"] = user.Role
 			metadata["role_to"] = request.Role
+			if request.Role == RoleStudent && (request.NIS == nil || request.NISN == nil) {
+				return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Identitas siswa wajib dilengkapi.", map[string][]string{
+					"nis":  {"NIS wajib diisi saat mengubah akun menjadi siswa."},
+					"nisn": {"NISN wajib diisi saat mengubah akun menjadi siswa."},
+				})
+			}
 			user.Role = request.Role
+			if user.Role != RoleStudent {
+				user.NIS, user.NISN = nil, nil
+			}
+		}
+		if request.NIS != nil || request.NISN != nil {
+			if user.Role != RoleStudent {
+				return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "NIS dan NISN hanya berlaku untuk akun siswa.", map[string][]string{
+					"nis":  {"NIS hanya berlaku untuk akun siswa."},
+					"nisn": {"NISN hanya berlaku untuk akun siswa."},
+				})
+			}
+			cleanNIS, cleanNISN := strings.TrimSpace(*request.NIS), strings.TrimSpace(*request.NISN)
+			user.NIS, user.NISN = &cleanNIS, &cleanNISN
 		}
 		if request.ClassGroupID != nil {
 			classGroupID := strings.TrimSpace(*request.ClassGroupID)
@@ -236,6 +281,13 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 			} else {
 				user.ClassGroupID = nil
 			}
+		}
+		if strings.TrimSpace(request.MajorID) != "" && user.Role != RoleStudent {
+			return invalidClassGroupMajorAssignment("Jurusan hanya digunakan untuk penempatan akun siswa.")
+		}
+		assignedClassGroupID := classGroupIDOrEmpty(user.ClassGroupID)
+		if err := repo.validateClassGroupMajor(ctx, assignedClassGroupID, request.MajorID, assignedClassGroupID == previousClassGroupID); err != nil {
+			return err
 		}
 		if user.Role != RoleStudent && user.ClassGroupID != nil {
 			return apperror.WithFields(http.StatusConflict, "CLASS_ASSIGNMENT_ROLE_CONFLICT", "Lepaskan penetapan kelas siswa sebelum mengubah peran akun.", map[string][]string{
@@ -269,6 +321,9 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 	}, audit.Record{ActorID: actor.UserID, Action: "user.updated", EntityType: "user", EntityID: id, Metadata: metadata})
 	if err != nil {
 		if errors.Is(err, gorm.ErrDuplicatedKey) {
+			if field, conflictErr := s.repository.StudentIdentityConflict(ctx, request.NIS, request.NISN, id); conflictErr == nil && field != "" {
+				return Response{}, studentIdentityConflict(field)
+			}
 			return Response{}, apperror.WithFields(http.StatusConflict, "IDENTIFIER_EXISTS", "Username sudah digunakan.", map[string][]string{
 				"identifier": {"Username ini sudah digunakan."},
 			})
@@ -281,8 +336,75 @@ func (s *Service) Update(ctx context.Context, actor authz.Principal, id string, 
 	return toResponseForActor(*result, actor.Role), nil
 }
 
+func validateCreateRequest(request CreateRequest) error {
+	fields := make(map[string][]string)
+	fullName := strings.TrimSpace(request.FullName)
+	if length := utf8.RuneCountInString(fullName); length < 2 || length > 160 {
+		fields["full_name"] = append(fields["full_name"], "Nama lengkap wajib berisi 2–160 karakter.")
+	}
+	if request.Role == RoleStudent {
+		for field, message := range studentIdentityErrors(strings.TrimSpace(request.NIS), strings.TrimSpace(request.NISN), true) {
+			fields[field] = append(fields[field], message)
+		}
+		if strings.TrimSpace(request.Identifier) != "" {
+			fields["identifier"] = append(fields["identifier"], "Akun siswa menggunakan NIS dan NISN, bukan username.")
+		}
+	} else {
+		length := utf8.RuneCountInString(strings.TrimSpace(request.Identifier))
+		if length < 3 || length > 64 {
+			fields["identifier"] = append(fields["identifier"], "Username atau NIP wajib berisi 3–64 karakter.")
+		}
+		if strings.TrimSpace(request.NIS) != "" || strings.TrimSpace(request.NISN) != "" {
+			if strings.TrimSpace(request.NIS) != "" {
+				fields["nis"] = append(fields["nis"], "NIS hanya berlaku untuk akun siswa.")
+			}
+			if strings.TrimSpace(request.NISN) != "" {
+				fields["nisn"] = append(fields["nisn"], "NISN hanya berlaku untuk akun siswa.")
+			}
+		}
+		if strings.TrimSpace(request.MajorID) != "" {
+			fields["major_id"] = append(fields["major_id"], "Jurusan hanya digunakan untuk penempatan akun siswa.")
+		}
+	}
+	if utf8.RuneCountInString(request.TemporaryPassword) < 8 || len([]byte(request.TemporaryPassword)) > 72 {
+		fields["temporary_password"] = append(fields["temporary_password"], "Password sementara harus berisi minimal 8 karakter dan maksimal 72 byte.")
+	}
+	if len(fields) > 0 {
+		return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Periksa kembali data pengguna.", fields)
+	}
+	return nil
+}
+
+func studentIdentityErrors(nis, nisn string, required bool) map[string]string {
+	errorsByField := make(map[string]string)
+	if required && nis == "" {
+		errorsByField["nis"] = "NIS wajib diisi."
+	} else if utf8.RuneCountInString(nis) > 10 {
+		errorsByField["nis"] = "NIS maksimal 10 karakter; nilainya tidak dipotong."
+	}
+	if required && nisn == "" {
+		errorsByField["nisn"] = "NISN wajib diisi."
+	} else if utf8.RuneCountInString(nisn) > 10 {
+		errorsByField["nisn"] = "NISN maksimal 10 karakter; nilainya tidak dipotong."
+	}
+	return errorsByField
+}
+
+func studentIdentityConflict(field string) error {
+	label := "NIS"
+	if field == "nisn" {
+		label = "NISN"
+	}
+	return apperror.WithFields(http.StatusConflict, strings.ToUpper(field)+"_EXISTS", label+" sudah digunakan oleh siswa lain.", map[string][]string{
+		field: {label + " sudah digunakan oleh siswa lain."},
+	})
+}
+
 func toResponseForActor(user User, actorRole string) Response {
 	result := ToResponse(user)
+	if user.Role == RoleStudent {
+		result.NIS, result.NISN = user.NIS, user.NISN
+	}
 	if actorRole == string(RoleAdmin) || actorRole == string(RoleSuperadmin) {
 		result.AssignedClassGroupID = user.ClassGroupID
 	}
@@ -298,9 +420,30 @@ func validateUpdateRequest(actorRole string, request UpdateRequest) error {
 		}
 	}
 	if request.Identifier != "" {
-		length := utf8.RuneCountInString(strings.TrimSpace(request.Identifier))
-		if length < 3 || length > 64 {
-			fields["identifier"] = append(fields["identifier"], "Username harus berisi 3–64 karakter.")
+		if request.Role == RoleStudent {
+			fields["identifier"] = append(fields["identifier"], "Akun siswa menggunakan NIS dan NISN, bukan username.")
+		} else {
+			length := utf8.RuneCountInString(strings.TrimSpace(request.Identifier))
+			if length < 3 || length > 64 {
+				fields["identifier"] = append(fields["identifier"], "Username atau NIP harus berisi 3–64 karakter.")
+			}
+		}
+	}
+	if request.MajorID != "" && request.Role != "" && request.Role != RoleStudent {
+		fields["major_id"] = append(fields["major_id"], "Jurusan hanya digunakan untuk penempatan akun siswa.")
+	}
+	if request.NIS != nil || request.NISN != nil {
+		if request.NIS == nil || request.NISN == nil {
+			fields["nis"] = append(fields["nis"], "NIS dan NISN harus diperbarui bersama.")
+			fields["nisn"] = append(fields["nisn"], "NIS dan NISN harus diperbarui bersama.")
+		} else {
+			for field, message := range studentIdentityErrors(strings.TrimSpace(*request.NIS), strings.TrimSpace(*request.NISN), true) {
+				fields[field] = append(fields[field], message)
+			}
+		}
+		if request.Role != "" && request.Role != RoleStudent {
+			fields["nis"] = append(fields["nis"], "NIS dan NISN hanya berlaku untuk akun siswa.")
+			fields["nisn"] = append(fields["nisn"], "NIS dan NISN hanya berlaku untuk akun siswa.")
 		}
 	}
 	if request.NewPassword != "" {
@@ -361,6 +504,44 @@ func invalidClassGroupAssignment(message string) error {
 	return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Periksa kembali penetapan kelas.", map[string][]string{
 		"class_group_id": {message},
 	})
+}
+
+func invalidClassGroupMajorAssignment(message string) error {
+	return apperror.WithFields(http.StatusUnprocessableEntity, "CLASS_GROUP_MAJOR_MISMATCH", "Jurusan harus sesuai dengan kelas yang dipilih.", map[string][]string{
+		"major_id":       {message},
+		"class_group_id": {message},
+	})
+}
+
+func (r *Repository) validateClassGroupMajor(ctx context.Context, rawClassGroupID, rawMajorID string, allowInactiveMajor bool) error {
+	majorID := strings.TrimSpace(rawMajorID)
+	if majorID == "" {
+		return nil
+	}
+	if strings.TrimSpace(rawClassGroupID) == "" {
+		return invalidClassGroupMajorAssignment("Pilih kelas yang sesuai dengan jurusan, atau hapus pilihan jurusan.")
+	}
+	majorID, err := recordid.Normalize(majorID)
+	if err != nil {
+		return apperror.WithFields(http.StatusUnprocessableEntity, "CLASS_GROUP_MAJOR_MISMATCH", "Jurusan yang dipilih tidak valid.", map[string][]string{
+			"major_id": {"Pilih jurusan yang tersedia."},
+		})
+	}
+	matches, err := r.ClassGroupMatchesMajor(ctx, strings.TrimSpace(rawClassGroupID), majorID, allowInactiveMajor)
+	if err != nil {
+		return apperror.Wrap(http.StatusInternalServerError, "CLASS_GROUP_MAJOR_CHECK_FAILED", "Kesesuaian jurusan dan kelas belum dapat diperiksa", err)
+	}
+	if !matches {
+		return invalidClassGroupMajorAssignment("Pilih jurusan yang benar-benar dimiliki oleh kelas tersebut. Jurusan nonaktif hanya dapat dipertahankan pada penempatan yang sudah ada.")
+	}
+	return nil
+}
+
+func classGroupIDOrEmpty(id *string) string {
+	if id == nil {
+		return ""
+	}
+	return *id
 }
 
 func isAdminManagedRole(role Role) bool {
@@ -503,6 +684,21 @@ func (s *Service) ChangeRole(ctx context.Context, actor authz.Principal, id stri
 	if len([]rune(strings.TrimSpace(request.Reason))) < 10 {
 		return apperror.New(422, "ROLE_REASON_REQUIRED", "Alasan perubahan minimal 10 karakter")
 	}
+	if request.Role == RoleStudent {
+		fields := studentIdentityErrors(strings.TrimSpace(request.NIS), strings.TrimSpace(request.NISN), true)
+		if len(fields) > 0 {
+			messages := make(map[string][]string, len(fields))
+			for field, message := range fields {
+				messages[field] = []string{message}
+			}
+			return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "Identitas siswa wajib dilengkapi.", messages)
+		}
+	} else if strings.TrimSpace(request.NIS) != "" || strings.TrimSpace(request.NISN) != "" {
+		return apperror.WithFields(http.StatusUnprocessableEntity, "VALIDATION_FAILED", "NIS dan NISN hanya berlaku untuk akun siswa.", map[string][]string{
+			"nis":  {"NIS dan NISN hanya berlaku untuk akun siswa."},
+			"nisn": {"NIS dan NISN hanya berlaku untuk akun siswa."},
+		})
+	}
 	current, err := s.repository.FindByID(ctx, actor.UserID)
 	if err != nil || current.Role != RoleSuperadmin || !current.IsActive() || bcrypt.CompareHashAndPassword([]byte(current.PasswordHash), []byte(request.CurrentPassword)) != nil {
 		return apperror.New(http.StatusForbidden, "REAUTHENTICATION_FAILED", "Konfirmasi kata sandi tidak sesuai")
@@ -529,9 +725,21 @@ func (s *Service) ChangeRole(ctx context.Context, actor authz.Principal, id stri
 			return apperror.New(http.StatusConflict, "ACADEMIC_ROLE_LOCKED", "Akun masih memiliki relasi atau riwayat akademik. Gunakan akun terpisah untuk role baru.")
 		}
 		user.Role = request.Role
+		if request.Role == RoleStudent {
+			nis, nisn := strings.TrimSpace(request.NIS), strings.TrimSpace(request.NISN)
+			user.NIS, user.NISN = &nis, &nisn
+		} else {
+			user.NIS, user.NISN = nil, nil
+		}
 		return nil
 	}, audit.Record{ActorID: actor.UserID, Action: "user.role_changed", EntityType: "user", EntityID: id, Metadata: meta})
 	if err != nil {
+		if errors.Is(err, gorm.ErrDuplicatedKey) && request.Role == RoleStudent {
+			nis, nisn := strings.TrimSpace(request.NIS), strings.TrimSpace(request.NISN)
+			if field, conflictErr := s.repository.StudentIdentityConflict(ctx, &nis, &nisn, id); conflictErr == nil && field != "" {
+				return studentIdentityConflict(field)
+			}
+		}
 		return mutationError(err)
 	}
 	return nil

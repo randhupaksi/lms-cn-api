@@ -92,9 +92,13 @@ func TestUpdateValidationReturnsFieldErrors(t *testing.T) {
 
 func TestUpdateValidationAllowsOptionalPasswordAndManagedRoles(t *testing.T) {
 	for _, role := range []Role{RoleTeacher, RoleStudent, RoleAdmin, RoleCurriculum, RolePrincipal} {
-		if err := validateUpdateRequest(string(RoleAdmin), UpdateRequest{
-			FullName: "Pengguna Sintetis", Identifier: "synthetic.user", Role: role,
-		}); err != nil {
+		request := UpdateRequest{FullName: "Pengguna Sintetis", Role: role}
+		if role == RoleStudent {
+			request.NIS, request.NISN = stringPointer("CN260099"), stringPointer("0260000099")
+		} else {
+			request.Identifier = "synthetic.user"
+		}
+		if err := validateUpdateRequest(string(RoleAdmin), request); err != nil {
 			t.Errorf("admin role %s should be valid in the directory: %v", role, err)
 		}
 	}
@@ -105,15 +109,45 @@ func TestUpdateValidationAllowsOptionalPasswordAndManagedRoles(t *testing.T) {
 			t.Errorf("admin role %s should be rejected in the directory", role)
 		}
 	}
-	if err := validateUpdateRequest(string(RoleSuperadmin), UpdateRequest{
-		FullName: "Guru Sintetis", Identifier: "synthetic.teacher", Role: RoleStudent,
-	}); err != nil {
-		t.Fatalf("existing teacher/student edit should remain valid: %v", err)
+	studentUpdate := UpdateRequest{
+		FullName: "Siswa Sintetis", Role: RoleStudent,
+		NIS: stringPointer("CN260098"), NISN: stringPointer("0260000098"),
+	}
+	if err := validateUpdateRequest(string(RoleSuperadmin), studentUpdate); err != nil {
+		t.Fatalf("existing student identity edit should remain valid: %v", err)
 	}
 	if err := validateUpdateRequest(string(RoleSuperadmin), UpdateRequest{
 		FullName: "Pengguna Sintetis", Identifier: "synthetic.user", Role: RoleCurriculum,
 	}); err == nil {
 		t.Fatal("directory edit should not expand Superadmin's managed route scope")
+	}
+}
+
+func TestStudentIdentityCreateAndUpdateValidation(t *testing.T) {
+	student := CreateRequest{
+		FullName: "Siswa Sintetis", Role: RoleStudent, NIS: "001234",
+		NISN: "0123456789", TemporaryPassword: "Synthetic-password-2026",
+	}
+	if err := validateCreateRequest(student); err != nil {
+		t.Fatalf("student identity should accept text values without a username: %v", err)
+	}
+	student.NIS = "12345678901"
+	if err := validateCreateRequest(student); err == nil {
+		t.Fatal("student NIS longer than ten characters should be rejected")
+	}
+	student.NIS = "001234"
+	student.NISN = "12345678901"
+	if err := validateCreateRequest(student); err == nil {
+		t.Fatal("student NISN longer than ten characters should be rejected")
+	}
+
+	missingPair := UpdateRequest{NIS: stringPointer("001234")}
+	if err := validateUpdateRequest(string(RoleAdmin), missingPair); err == nil {
+		t.Fatal("student NIS and NISN must be updated together")
+	}
+	validPair := UpdateRequest{NIS: stringPointer("001234"), NISN: stringPointer("0123456789")}
+	if err := validateUpdateRequest(string(RoleAdmin), validPair); err != nil {
+		t.Fatalf("valid identity pair should be accepted: %v", err)
 	}
 }
 

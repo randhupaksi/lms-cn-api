@@ -3,7 +3,7 @@ package auth
 import "lms-cn-api/internal/modules/users"
 
 type LoginRequest struct {
-	Identifier string `json:"identifier" binding:"required,min=3,max=64"`
+	Identifier string `json:"identifier" binding:"required,min=1,max=64"`
 	Password   string `json:"password" binding:"required,min=8,max=72"`
 }
 

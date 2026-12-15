@@ -57,3 +57,34 @@ func TestNormalizeRejectsOpaqueValues(t *testing.T) {
 		}
 	}
 }
+
+func TestLookupValuesSupportsLegacyAndCompactStorage(t *testing.T) {
+	legacy := "00000000-0000-4000-8000-000000000121"
+	compact, err := FromUUID(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, input := range []string{legacy, compact} {
+		values, err := LookupValues(input)
+		if err != nil {
+			t.Fatalf("LookupValues(%q): %v", input, err)
+		}
+		if len(values) != 2 || values[0] != input {
+			t.Fatalf("LookupValues(%q) = %#v, want supplied ID first and both formats", input, values)
+		}
+		if !strings.Contains(strings.Join(values, ","), legacy) || !strings.Contains(strings.Join(values, ","), compact) {
+			t.Fatalf("LookupValues(%q) = %#v, missing equivalent representation", input, values)
+		}
+	}
+
+	if !Equivalent(legacy, compact) || Equivalent(legacy, "00000000-0000-4000-8000-000000000122") {
+		t.Fatal("Equivalent did not distinguish matching and different record IDs")
+	}
+}
+
+func TestLookupValuesRejectsInvalidIDs(t *testing.T) {
+	if _, err := LookupValues("not-a-record-id"); err == nil {
+		t.Fatal("expected invalid identifier to be rejected")
+	}
+}

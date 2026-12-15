@@ -19,7 +19,7 @@ func (h *Handler) userWorkbookTemplate(c *gin.Context) {
 		return
 	}
 	actor, _ := middleware.Principal(c)
-	data, err := h.service.UserWorkbookTemplate(actor, scope)
+	data, err := h.service.UserWorkbookTemplateForYear(c.Request.Context(), actor, scope, c.Query("academic_year_id"))
 	if err != nil {
 		response.FromError(c, err)
 		return
@@ -33,7 +33,7 @@ func (h *Handler) exportUserWorkbook(c *gin.Context) {
 		return
 	}
 	actor, _ := middleware.Principal(c)
-	data, err := h.service.ExportUserWorkbook(c.Request.Context(), actor, scope, c.Query("search"), c.Query("role"))
+	data, err := h.service.ExportUserWorkbookForYear(c.Request.Context(), actor, scope, c.Query("search"), c.Query("role"), c.Query("academic_year_id"))
 	if err != nil {
 		response.FromError(c, err)
 		return
@@ -51,7 +51,7 @@ func (h *Handler) previewUserWorkbook(c *gin.Context) {
 		return
 	}
 	actor, _ := middleware.Principal(c)
-	preview, err := h.service.PreviewUserWorkbook(c.Request.Context(), actor, scope, data)
+	preview, err := h.service.PreviewUserWorkbookForYear(c.Request.Context(), actor, scope, data, c.Query("academic_year_id"))
 	if err != nil {
 		response.FromError(c, err)
 		return
@@ -69,7 +69,7 @@ func (h *Handler) importUserWorkbook(c *gin.Context) {
 		return
 	}
 	actor, _ := middleware.Principal(c)
-	result, err := h.service.ImportUserWorkbook(c.Request.Context(), actor, scope, data)
+	result, err := h.service.ImportUserWorkbookForYear(c.Request.Context(), actor, scope, data, c.Query("academic_year_id"))
 	if err != nil {
 		response.FromError(c, err)
 		return

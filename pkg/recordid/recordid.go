@@ -80,6 +80,45 @@ func Expand(value string) (string, error) {
 	return id.String(), nil
 }
 
+// LookupValues returns the legacy UUID and compact forms of a record ID for
+// database lookups across records created before and after compact IDs were
+// introduced. It preserves the supplied representation first, then adds the
+// canonical equivalent forms without duplicates.
+func LookupValues(value string) ([]string, error) {
+	value = strings.TrimSpace(value)
+	compact, err := Normalize(value)
+	if err != nil {
+		return nil, err
+	}
+	expanded, err := Expand(compact)
+	if err != nil {
+		return nil, err
+	}
+
+	values := make([]string, 0, 3)
+	for _, candidate := range []string{value, compact, expanded} {
+		duplicate := false
+		for _, existing := range values {
+			if strings.EqualFold(existing, candidate) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			values = append(values, candidate)
+		}
+	}
+	return values, nil
+}
+
+// Equivalent reports whether two valid record IDs refer to the same UUID,
+// regardless of whether either uses the legacy or compact representation.
+func Equivalent(left, right string) bool {
+	leftID, leftErr := Normalize(left)
+	rightID, rightErr := Normalize(right)
+	return leftErr == nil && rightErr == nil && leftID == rightID
+}
+
 func encode(value []byte) string {
 	return strings.ToLower(encoding.EncodeToString(value))
 }

@@ -39,7 +39,7 @@ func (s *Service) Login(ctx context.Context, request LoginRequest) (SessionRespo
 	if s.loginGuard != nil && !s.loginGuard.Consume(identifier) {
 		return SessionResponse{}, "", apperror.New(http.StatusTooManyRequests, "LOGIN_RATE_LIMIT_EXCEEDED", "Terlalu banyak percobaan masuk. Silakan coba lagi beberapa saat")
 	}
-	user, err := s.users.FindByIdentifier(ctx, identifier)
+	user, err := s.users.FindForLogin(ctx, identifier)
 	if err != nil || !user.IsActive() || bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(request.Password)) != nil {
 		return SessionResponse{}, "", apperror.New(http.StatusUnauthorized, "INVALID_CREDENTIALS", "Identifier atau password tidak valid")
 	}
@@ -104,7 +104,7 @@ func (s *Service) Me(ctx context.Context, principal authz.Principal) (users.Resp
 	if err != nil || !user.IsActive() {
 		return users.Response{}, apperror.New(http.StatusUnauthorized, "INVALID_SESSION", "Sesi tidak valid atau telah berakhir")
 	}
-	return users.ToResponse(user), nil
+	return users.ToSelfResponse(user), nil
 }
 
 func (s *Service) ChangePassword(ctx context.Context, principal authz.Principal, request ChangePasswordRequest) error {
@@ -154,5 +154,5 @@ func (s *Service) sessionResponse(user users.User, sessionID string, now time.Ti
 	if err != nil {
 		return SessionResponse{}, apperror.Wrap(http.StatusInternalServerError, "ACCESS_TOKEN_FAILED", "Gagal membuat access token", err)
 	}
-	return SessionResponse{AccessToken: accessToken, ExpiresIn: int64(s.accessTTL.Seconds()), User: users.ToResponse(user)}, nil
+	return SessionResponse{AccessToken: accessToken, ExpiresIn: int64(s.accessTTL.Seconds()), User: users.ToSelfResponse(user)}, nil
 }
