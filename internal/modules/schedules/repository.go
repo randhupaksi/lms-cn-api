@@ -242,7 +242,7 @@ func (r *Repository) SavePlan(ctx context.Context, draft planDraft, replaceID st
 			}
 			if draft.EffectiveFrom.After(previous.EffectiveFrom) && (previous.EffectiveUntil == nil || !previous.EffectiveUntil.Before(draft.EffectiveFrom)) {
 				lastOldDay := draft.EffectiveFrom.AddDate(0, 0, -1)
-				if err := tx.Model(&previous).Updates(map[string]any{"effective_until": lastOldDay, "is_active": previous.IsActive}).Error; err != nil {
+				if err := tx.Model(&previous).Updates(map[string]any{"effective_until": dateSQLValue(lastOldDay), "is_active": previous.IsActive}).Error; err != nil {
 					return err
 				}
 			} else {
@@ -268,11 +268,20 @@ func (r *Repository) SavePlan(ctx context.Context, draft planDraft, replaceID st
 				return err
 			}
 		}
-		plan := SchedulePlan{ID: draft.ID, CourseID: draft.CourseID, TeacherID: draft.TeacherID, EffectiveFrom: draft.EffectiveFrom, EffectiveUntil: draft.EffectiveUntil, IsActive: true}
-		if draft.ActorID != "" {
-			plan.CreatedBy = &draft.ActorID
+		var effectiveUntil any
+		if draft.EffectiveUntil != nil {
+			effectiveUntil = dateSQLValue(*draft.EffectiveUntil)
 		}
-		if err := tx.Create(&plan).Error; err != nil {
+		var createdBy any
+		if draft.ActorID != "" {
+			createdBy = draft.ActorID
+		}
+		plan := SchedulePlan{ID: draft.ID}
+		if err := tx.Table("course_schedule_plans").Create(map[string]any{
+			"id": draft.ID, "course_id": draft.CourseID, "teacher_id": draft.TeacherID,
+			"effective_from": dateSQLValue(draft.EffectiveFrom), "effective_until": effectiveUntil,
+			"is_active": true, "created_by": createdBy,
+		}).Error; err != nil {
 			return err
 		}
 		slots := make([]ScheduleSlot, len(draft.Slots))
@@ -480,7 +489,10 @@ func (r *Repository) CreateHoliday(ctx context.Context, value SchoolHoliday) err
 		if overlap > 0 {
 			return ErrDuplicate
 		}
-		return tx.Create(&value).Error
+		return tx.Table("school_holidays").Create(map[string]any{
+			"id": value.ID, "name": value.Name, "starts_on": dateSQLValue(value.StartsOn),
+			"ends_on": dateSQLValue(value.EndsOn), "is_active": value.IsActive, "created_by": value.CreatedBy,
+		}).Error
 	})
 }
 
@@ -742,17 +754,35 @@ func (r *Repository) SaveOverride(ctx context.Context, value ScheduleOverride, a
 			value.ID = previous.ID
 			value.CreatedBy = previous.CreatedBy
 			value.CreatedAt = previous.CreatedAt
+			value.UpdatedAt = time.Now().UTC()
 			value.UpdatedBy = &actorID
 			value.Status = "active"
 			if err := insertOverrideEvent(tx, value.ID, actorID, "updated", &previous, &value); err != nil {
 				return err
 			}
-			return tx.Model(&previous).Updates(map[string]any{"override_type": value.OverrideType, "replacement_date": value.ReplacementDate, "replacement_starts_at": value.ReplacementStartsAt, "replacement_ends_at": value.ReplacementEndsAt, "substitute_teacher_id": value.SubstituteTeacherID, "reason": value.Reason, "status": "active", "updated_by": actorID}).Error
+			var replacementDate any
+			if value.ReplacementDate != nil {
+				replacementDate = dateSQLValue(*value.ReplacementDate)
+			}
+			return tx.Model(&previous).Updates(map[string]any{"override_type": value.OverrideType, "replacement_date": replacementDate, "replacement_starts_at": value.ReplacementStartsAt, "replacement_ends_at": value.ReplacementEndsAt, "substitute_teacher_id": value.SubstituteTeacherID, "reason": value.Reason, "status": "active", "updated_by": actorID, "updated_at": value.UpdatedAt}).Error
 		}
 		value.CreatedBy = &actorID
 		value.UpdatedBy = &actorID
+		value.CreatedAt = time.Now().UTC()
+		value.UpdatedAt = value.CreatedAt
 		value.Status = "active"
-		if err := tx.Create(&value).Error; err != nil {
+		var replacementDate any
+		if value.ReplacementDate != nil {
+			replacementDate = dateSQLValue(*value.ReplacementDate)
+		}
+		if err := tx.Table("course_schedule_overrides").Create(map[string]any{
+			"id": value.ID, "slot_id": value.SlotID, "original_date": dateSQLValue(value.OriginalDate),
+			"override_type": value.OverrideType, "replacement_date": replacementDate,
+			"replacement_starts_at": value.ReplacementStartsAt, "replacement_ends_at": value.ReplacementEndsAt,
+			"substitute_teacher_id": value.SubstituteTeacherID, "reason": value.Reason, "status": value.Status,
+			"created_by": value.CreatedBy, "updated_by": value.UpdatedBy,
+			"created_at": value.CreatedAt, "updated_at": value.UpdatedAt,
+		}).Error; err != nil {
 			return err
 		}
 		return insertOverrideEvent(tx, value.ID, actorID, "created", nil, &value)

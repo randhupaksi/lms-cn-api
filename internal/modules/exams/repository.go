@@ -183,8 +183,9 @@ func (r *Repository) ReplaceParticipants(ctx context.Context, exam Exam, student
 			return err
 		}
 		participants := make([]Participant, len(studentIDs))
+		assignedAt := time.Now().UTC()
 		for i, studentID := range studentIDs {
-			participants[i] = Participant{ExamID: exam.ID, StudentID: studentID}
+			participants[i] = Participant{ExamID: exam.ID, StudentID: studentID, AssignedAt: assignedAt}
 		}
 		return tx.Create(&participants).Error
 	})

@@ -161,7 +161,7 @@ func TestUserManagementMutations(t *testing.T) {
 		t.Fatal("linked account role changed despite the academic relation")
 	}
 
-	_, err = service.Update(ctx, actor, editableTeacher.ID, users.UpdateRequest{Identifier: duplicate.Identifier})
+	_, err = service.Update(ctx, actor, linkedTeacher.ID, users.UpdateRequest{Identifier: duplicate.Identifier})
 	app, ok = apperror.As(err)
 	if !ok || app.Code != "IDENTIFIER_EXISTS" || len(app.Fields["identifier"]) == 0 {
 		t.Fatalf("expected unique-username field error, got %v", err)
