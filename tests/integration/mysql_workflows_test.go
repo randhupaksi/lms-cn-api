@@ -134,24 +134,24 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal("cannot hash disposable student password")
 	}
-	teacher := users.User{ID: uuid.NewString(), Identifier: "teacher." + unique, FullName: "Synthetic Teacher", Role: users.RoleTeacher, Status: users.StatusActive, PasswordHash: string(studentHash)}
-	curriculum := users.User{ID: uuid.NewString(), Identifier: "curriculum." + unique, FullName: "Synthetic Curriculum Coordinator", Role: users.RoleCurriculum, Status: users.StatusActive, PasswordHash: string(studentHash)}
-	admin := users.User{ID: uuid.NewString(), Identifier: "admin." + unique, FullName: "Synthetic Admin", Role: users.RoleAdmin, Status: users.StatusActive, PasswordHash: string(studentHash)}
-	principal := users.User{ID: uuid.NewString(), Identifier: "principal." + unique, FullName: "Synthetic Principal", Role: users.RolePrincipal, Status: users.StatusActive, PasswordHash: string(studentHash)}
-	superadmin := users.User{ID: uuid.NewString(), Identifier: "superadmin." + unique, FullName: "Synthetic Superadmin", Role: users.RoleSuperadmin, Status: users.StatusActive, PasswordHash: string(studentHash)}
-	year := academics.AcademicYear{ID: uuid.NewString(), Name: "Year " + unique, Status: "active", StartsOn: now.AddDate(0, -1, 0), EndsOn: now.AddDate(0, 1, 0)}
-	class := academics.ClassGroup{ID: uuid.NewString(), AcademicYearID: year.ID, Name: "Synthetic Class", GradeLevel: 12}
-	otherYear := academics.AcademicYear{ID: uuid.NewString(), Name: "Other Year " + unique, Status: "active", StartsOn: now.AddDate(-1, 0, 0), EndsOn: now.AddDate(0, -1, 0)}
-	otherClass := academics.ClassGroup{ID: uuid.NewString(), AcademicYearID: otherYear.ID, Name: "Synthetic Other Class", GradeLevel: 11}
+	teacher := users.User{ID: recordid.New(), Identifier: "teacher." + unique, FullName: "Synthetic Teacher", Role: users.RoleTeacher, Status: users.StatusActive, PasswordHash: string(studentHash)}
+	curriculum := users.User{ID: recordid.New(), Identifier: "curriculum." + unique, FullName: "Synthetic Curriculum Coordinator", Role: users.RoleCurriculum, Status: users.StatusActive, PasswordHash: string(studentHash)}
+	admin := users.User{ID: recordid.New(), Identifier: "admin." + unique, FullName: "Synthetic Admin", Role: users.RoleAdmin, Status: users.StatusActive, PasswordHash: string(studentHash)}
+	principal := users.User{ID: recordid.New(), Identifier: "principal." + unique, FullName: "Synthetic Principal", Role: users.RolePrincipal, Status: users.StatusActive, PasswordHash: string(studentHash)}
+	superadmin := users.User{ID: recordid.New(), Identifier: "superadmin." + unique, FullName: "Synthetic Superadmin", Role: users.RoleSuperadmin, Status: users.StatusActive, PasswordHash: string(studentHash)}
+	year := academics.AcademicYear{ID: recordid.New(), Name: "Year " + unique, Status: "active", StartsOn: now.AddDate(0, -1, 0), EndsOn: now.AddDate(0, 1, 0)}
+	class := academics.ClassGroup{ID: recordid.New(), AcademicYearID: year.ID, Name: "Synthetic Class", GradeLevel: 12}
+	otherYear := academics.AcademicYear{ID: recordid.New(), Name: "Other Year " + unique, Status: "active", StartsOn: now.AddDate(-1, 0, 0), EndsOn: now.AddDate(0, -1, 0)}
+	otherClass := academics.ClassGroup{ID: recordid.New(), AcademicYearID: otherYear.ID, Name: "Synthetic Other Class", GradeLevel: 11}
 	studentClassID, otherClassID := class.ID, otherClass.ID
-	student := users.User{ID: uuid.NewString(), Identifier: "student." + unique, FullName: "Synthetic Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(studentHash), ClassGroupID: &studentClassID}
-	lateStudent := users.User{ID: uuid.NewString(), Identifier: "late." + unique, FullName: "Synthetic Late Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(studentHash), ClassGroupID: &studentClassID}
-	movedStudent := users.User{ID: uuid.NewString(), Identifier: "moved." + unique, FullName: "Synthetic Moved Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(studentHash), ClassGroupID: &otherClassID}
-	inactiveStudent := users.User{ID: uuid.NewString(), Identifier: "inactive." + unique, FullName: "Synthetic Inactive Student", Role: users.RoleStudent, Status: users.StatusInactive, PasswordHash: string(studentHash), ClassGroupID: &studentClassID}
-	outsider := users.User{ID: uuid.NewString(), Identifier: "outsider." + unique, FullName: "Synthetic Unenrolled Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: "fixture-cannot-log-in"}
-	subject := academics.Subject{ID: uuid.NewString(), Code: unique, Name: "Subject " + unique}
-	course := academics.Course{ID: uuid.NewString(), AcademicYearID: year.ID, ClassGroupID: class.ID, SubjectID: subject.ID, Name: "Synthetic Course", Status: "active"}
-	otherCourse := academics.Course{ID: uuid.NewString(), AcademicYearID: otherYear.ID, ClassGroupID: otherClass.ID, SubjectID: subject.ID, Name: "Synthetic Other-Year Course", Status: "active"}
+	student := users.User{ID: recordid.New(), Identifier: "student." + unique, FullName: "Synthetic Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(studentHash), ClassGroupID: &studentClassID}
+	lateStudent := users.User{ID: recordid.New(), Identifier: "late." + unique, FullName: "Synthetic Late Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(studentHash), ClassGroupID: &studentClassID}
+	movedStudent := users.User{ID: recordid.New(), Identifier: "moved." + unique, FullName: "Synthetic Moved Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: string(studentHash), ClassGroupID: &otherClassID}
+	inactiveStudent := users.User{ID: recordid.New(), Identifier: "inactive." + unique, FullName: "Synthetic Inactive Student", Role: users.RoleStudent, Status: users.StatusInactive, PasswordHash: string(studentHash), ClassGroupID: &studentClassID}
+	outsider := users.User{ID: recordid.New(), Identifier: "outsider." + unique, FullName: "Synthetic Unenrolled Student", Role: users.RoleStudent, Status: users.StatusActive, PasswordHash: "fixture-cannot-log-in"}
+	subject := academics.Subject{ID: recordid.New(), Code: unique, Name: "Subject " + unique}
+	course := academics.Course{ID: recordid.New(), AcademicYearID: year.ID, ClassGroupID: class.ID, SubjectID: subject.ID, Name: "Synthetic Course", Status: "active"}
+	otherCourse := academics.Course{ID: recordid.New(), AcademicYearID: otherYear.ID, ClassGroupID: otherClass.ID, SubjectID: subject.ID, Name: "Synthetic Other-Year Course", Status: "active"}
 	create := func(model any) {
 		t.Helper()
 		if err := db.WithContext(ctx).Create(model).Error; err != nil {
@@ -170,8 +170,8 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 	teacherActor := authz.Principal{UserID: teacher.ID, Role: string(teacher.Role)}
 	curriculumActor := authz.Principal{UserID: curriculum.ID, Role: string(curriculum.Role)}
 	outsiderActor := authz.Principal{UserID: outsider.ID, Role: string(outsider.Role)}
-	unassignedTeacherActor := authz.Principal{UserID: uuid.NewString(), Role: string(users.RoleTeacher)}
-	unassignedCurriculumActor := authz.Principal{UserID: uuid.NewString(), Role: string(users.RoleCurriculum)}
+	unassignedTeacherActor := authz.Principal{UserID: recordid.New(), Role: string(users.RoleTeacher)}
+	unassignedCurriculumActor := authz.Principal{UserID: recordid.New(), Role: string(users.RoleCurriculum)}
 	adminActor := authz.Principal{UserID: admin.ID, Role: string(admin.Role)}
 	principalActor := authz.Principal{UserID: principal.ID, Role: string(principal.Role)}
 	superadminActor := authz.Principal{UserID: superadmin.ID, Role: string(superadmin.Role)}
@@ -239,7 +239,7 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 			t.Fatalf("legacy membership history changed: before=%d after=%d err=%v", beforeLegacyRows, afterLegacyRows, err)
 		}
 
-		draftExam := exams.Exam{ID: uuid.NewString(), CourseID: course.ID, AuthorID: teacher.ID, Title: "Synthetic draft roster", Status: exams.StatusDraft, StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour), DurationMinutes: 30, MaxAttempts: 1, ResultPolicy: "after_publish"}
+		draftExam := exams.Exam{ID: recordid.New(), CourseID: course.ID, AuthorID: teacher.ID, Title: "Synthetic draft roster", Status: exams.StatusDraft, StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour), DurationMinutes: 30, MaxAttempts: 1, ResultPolicy: "after_publish"}
 		create(&draftExam)
 		examRepository := exams.NewRepository(db)
 		if err := examRepository.ReplaceParticipants(ctx, draftExam, []string{student.ID, lateStudent.ID}); err != nil {
@@ -249,7 +249,7 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 			t.Fatalf("draft exam accepted a student from another class/year: %v", err)
 		}
 
-		publishedExam := exams.Exam{ID: uuid.NewString(), CourseID: course.ID, AuthorID: teacher.ID, Title: "Synthetic published snapshot", Status: exams.StatusPublished, StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour), DurationMinutes: 30, MaxAttempts: 1, ResultPolicy: "after_publish"}
+		publishedExam := exams.Exam{ID: recordid.New(), CourseID: course.ID, AuthorID: teacher.ID, Title: "Synthetic published snapshot", Status: exams.StatusPublished, StartsAt: now.Add(time.Hour), EndsAt: now.Add(2 * time.Hour), DurationMinutes: 30, MaxAttempts: 1, ResultPolicy: "after_publish"}
 		create(&publishedExam)
 		create(&exams.Participant{ExamID: publishedExam.ID, StudentID: lateStudent.ID, AssignedAt: now})
 		userService := users.NewService(users.NewRepository(db))
@@ -346,13 +346,13 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 		}
 		date := func(value time.Time) string { return value.Format("2006-01-02") }
 		adminSchedules := schedules.NewService(schedules.NewRepository(db), auditService)
-		teacherTwo := users.User{ID: uuid.NewString(), Identifier: "teacher.schedule." + unique, FullName: "Synthetic Substitute Teacher", Role: users.RoleTeacher, Status: users.StatusActive, PasswordHash: string(studentHash)}
-		unassigned := users.User{ID: uuid.NewString(), Identifier: "teacher.unassigned." + unique, FullName: "Synthetic Unassigned Teacher", Role: users.RoleTeacher, Status: users.StatusActive, PasswordHash: string(studentHash)}
-		classTwo := academics.ClassGroup{ID: uuid.NewString(), AcademicYearID: year.ID, Name: "Synthetic Class Two", GradeLevel: 12}
-		subjectTwo := academics.Subject{ID: uuid.NewString(), Code: "S2" + unique[:8], Name: "Synthetic Subject Two", IsActive: true}
-		subjectThree := academics.Subject{ID: uuid.NewString(), Code: "S3" + unique[:8], Name: "Synthetic Subject Three", IsActive: true}
-		courseTwo := academics.Course{ID: uuid.NewString(), AcademicYearID: year.ID, ClassGroupID: classTwo.ID, SubjectID: subjectTwo.ID, Name: "Synthetic Teacher Conflict Course", Status: "active"}
-		courseThree := academics.Course{ID: uuid.NewString(), AcademicYearID: year.ID, ClassGroupID: class.ID, SubjectID: subjectThree.ID, Name: "Synthetic Class Conflict Course", Status: "active"}
+		teacherTwo := users.User{ID: recordid.New(), Identifier: "teacher.schedule." + unique, FullName: "Synthetic Substitute Teacher", Role: users.RoleTeacher, Status: users.StatusActive, PasswordHash: string(studentHash)}
+		unassigned := users.User{ID: recordid.New(), Identifier: "teacher.unassigned." + unique, FullName: "Synthetic Unassigned Teacher", Role: users.RoleTeacher, Status: users.StatusActive, PasswordHash: string(studentHash)}
+		classTwo := academics.ClassGroup{ID: recordid.New(), AcademicYearID: year.ID, Name: "Synthetic Class Two", GradeLevel: 12}
+		subjectTwo := academics.Subject{ID: recordid.New(), Code: "S2" + unique[:8], Name: "Synthetic Subject Two", IsActive: true}
+		subjectThree := academics.Subject{ID: recordid.New(), Code: "S3" + unique[:8], Name: "Synthetic Subject Three", IsActive: true}
+		courseTwo := academics.Course{ID: recordid.New(), AcademicYearID: year.ID, ClassGroupID: classTwo.ID, SubjectID: subjectTwo.ID, Name: "Synthetic Teacher Conflict Course", Status: "active"}
+		courseThree := academics.Course{ID: recordid.New(), AcademicYearID: year.ID, ClassGroupID: class.ID, SubjectID: subjectThree.ID, Name: "Synthetic Class Conflict Course", Status: "active"}
 		for _, model := range []any{&teacherTwo, &unassigned, &classTwo, &subjectTwo, &subjectThree, &courseTwo, &courseThree} {
 			create(model)
 		}
@@ -519,7 +519,7 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 	})
 
 	createExam := func(title string) string {
-		exam := exams.Exam{ID: uuid.NewString(), CourseID: course.ID, AuthorID: teacher.ID, Title: title, Status: exams.StatusPublished, StartsAt: now.Add(-time.Minute), EndsAt: now.Add(time.Hour), DurationMinutes: 30, MaxAttempts: 1, ResultPolicy: "after_publish"}
+		exam := exams.Exam{ID: recordid.New(), CourseID: course.ID, AuthorID: teacher.ID, Title: title, Status: exams.StatusPublished, StartsAt: now.Add(-time.Minute), EndsAt: now.Add(time.Hour), DurationMinutes: 30, MaxAttempts: 1, ResultPolicy: "after_publish"}
 		create(&exam)
 		create(&exams.Participant{ExamID: exam.ID, StudentID: student.ID, AssignedAt: now})
 		return exam.ID
@@ -534,13 +534,13 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 	t.Run("role and course ownership matrix", func(t *testing.T) {
 		verifyRoleAndCourseOwnershipMatrix(t, ctx, courseAccess, course.ID, examID, teacherActor, curriculumActor, studentActor, outsiderActor, unassignedTeacherActor, unassignedCurriculumActor, adminActor, principalActor, superadminActor, auditService, db)
 	})
-	source := questions.Question{ID: uuid.NewString(), CourseID: course.ID, AuthorID: teacher.ID, Type: questions.TypeSingleChoice, Stem: "Synthetic question", DefaultPoints: 1, Status: "active", Version: 1}
+	source := questions.Question{ID: recordid.New(), CourseID: course.ID, AuthorID: teacher.ID, Type: questions.TypeSingleChoice, Stem: "Synthetic question", DefaultPoints: 1, Status: "active", Version: 1}
 	create(&source)
-	sourceOption := questions.Option{ID: uuid.NewString(), QuestionID: source.ID, Content: "Synthetic option", IsCorrect: true, Position: 1}
+	sourceOption := questions.Option{ID: recordid.New(), QuestionID: source.ID, Content: "Synthetic option", IsCorrect: true, Position: 1}
 	create(&sourceOption)
-	question := exams.ExamQuestion{ID: uuid.NewString(), ExamID: examID, SourceQuestionID: source.ID, SourceVersion: source.Version, Type: source.Type, Stem: source.Stem, Position: 1, Points: 1}
+	question := exams.ExamQuestion{ID: recordid.New(), ExamID: examID, SourceQuestionID: source.ID, SourceVersion: source.Version, Type: source.Type, Stem: source.Stem, Position: 1, Points: 1}
 	create(&question)
-	option := exams.ExamQuestionOption{ID: uuid.NewString(), ExamQuestionID: question.ID, SourceOptionID: sourceOption.ID, Content: sourceOption.Content, IsCorrect: true, Position: 1}
+	option := exams.ExamQuestionOption{ID: recordid.New(), ExamQuestionID: question.ID, SourceOptionID: sourceOption.ID, Content: sourceOption.Content, IsCorrect: true, Position: 1}
 	create(&option)
 	const callers = 16
 	ready := make(chan struct{}, callers)
@@ -834,10 +834,10 @@ func verifyRoleAndCourseOwnershipMatrix(
 			}
 		})
 	}
-	if err := courseAccess.RequireCourseManager(ctx, teacher, uuid.NewString()); err == nil {
+	if err := courseAccess.RequireCourseManager(ctx, teacher, recordid.New()); err == nil {
 		t.Fatal("a teacher assigned to another course received manager access")
 	}
-	if err := courseAccess.RequireCourseManager(ctx, curriculum, uuid.NewString()); err == nil {
+	if err := courseAccess.RequireCourseManager(ctx, curriculum, recordid.New()); err == nil {
 		t.Fatal("a curriculum coordinator assigned to another course received manager access")
 	}
 	studentCases := []struct {
