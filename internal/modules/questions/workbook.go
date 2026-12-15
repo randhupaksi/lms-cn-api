@@ -28,6 +28,10 @@ var questionWorkbookHeaders = []string{
 	"Pertanyaan", "Opsi A", "Opsi B", "Opsi C", "Opsi D", "Kunci (A-D)", "Bobot", "Pembahasan",
 }
 
+var questionWorkbookExampleRow = []any{
+	"Berapakah hasil 2 + 3?", "4", "5", "", "", "B", 1, "2 + 3 = 5.",
+}
+
 type WorkbookIssue struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
@@ -60,18 +64,18 @@ func questionTemplateWorkbook() ([]byte, error) {
 	}
 	guideRows := [][]any{
 		{"Tujuan", "Template untuk soal pilihan ganda satu-jawaban di Bank Soal."},
-		{"Data", "Isi satu soal pada setiap baris sheet Soal. Mulai dari baris 4; baris kosong diabaikan."},
+		{"Data", "Isi satu soal pada setiap baris sheet Soal. Baris 4 adalah contoh format; contoh yang masih utuh diabaikan saat impor."},
 		{"Pertanyaan", "Wajib diisi, teks maksimal 10.000 karakter."},
 		{"Pilihan", "Isi sedikitnya dua opsi. Opsi harus berurutan mulai A; maksimal sampai D."},
 		{"Kunci", "Isi huruf A, B, C, atau D yang menunjuk opsi terisi. Tepat satu kunci benar."},
 		{"Bobot", "Wajib angka lebih dari 0 dan maksimal 1.000 poin. Gunakan format angka Excel."},
 		{"Pembahasan", "Opsional, maksimal 5.000 karakter. Ditampilkan pada editor latihan setelah soal dipilih."},
-		{"Contoh & aman", "Contoh fiktif: Pertanyaan sintetis? | A: Satu | B: Dua | Kunci: B | Bobot: 1. Preview tidak menyimpan; satu baris salah membatalkan seluruh impor. Maks. 500 soal/5 MiB. Macro, formula, dan external link ditolak."},
+		{"Contoh & aman", "Baris pertama pada sheet Soal berisi contoh fiktif. Ganti atau hapus sebelum impor. Preview tidak menyimpan; satu baris salah membatalkan seluruh impor. Maks. 500 soal/5 MiB. Macro, formula, dan external link ditolak."},
 	}
 	if err := xlsxstyle.WriteTableSheet(file, "Panduan", "Petunjuk singkat sebelum mengisi template impor soal.", []string{"Bagian", "Petunjuk"}, guideRows, []float64{24, 112}); err != nil {
 		return nil, err
 	}
-	if err := xlsxstyle.WriteTableSheet(file, "Soal", "Satu baris untuk satu soal. Isi opsi berurutan; semua soal tersimpan belum dipakai sampai dipilih pada latihan atau ujian draft.", questionWorkbookHeaders, nil, []float64{58, 32, 32, 32, 32, 17, 14, 54}); err != nil {
+	if err := xlsxstyle.WriteTableSheet(file, "Soal", "Satu baris untuk satu soal. Baris 4 adalah contoh format dan diabaikan jika masih utuh; ganti atau hapus sebelum impor.", questionWorkbookHeaders, [][]any{questionWorkbookExampleRow}, []float64{58, 32, 32, 32, 32, 17, 14, 54}); err != nil {
 		return nil, err
 	}
 	buffer, err := file.WriteToBuffer()
@@ -105,7 +109,7 @@ func parseQuestionWorkbook(data []byte) (WorkbookPreview, []Question, error) {
 	if err != nil || len(rows) < 3 {
 		return WorkbookPreview{}, nil, fmt.Errorf("header sheet Soal tidak sesuai template")
 	}
-	if len(rows) > maxQuestionWorkbookRows+3 {
+	if len(rows) > maxQuestionWorkbookRows+4 {
 		return WorkbookPreview{}, nil, fmt.Errorf("maksimal %d baris data soal per workbook", maxQuestionWorkbookRows)
 	}
 	if len(rows[2]) != len(questionWorkbookHeaders) {
@@ -130,11 +134,14 @@ func parseQuestionWorkbook(data []byte) (WorkbookPreview, []Question, error) {
 	questions := make([]Question, 0, len(rows)-3)
 	seen := make(map[string]int)
 	for index, row := range rows[3:] {
-		if questionRowBlank(row) {
+		if questionRowBlank(row) || isQuestionWorkbookExampleRow(row) {
 			continue
 		}
 		rowNumber := index + 4
 		preview.Total++
+		if preview.Total > maxQuestionWorkbookRows {
+			return WorkbookPreview{}, nil, fmt.Errorf("maksimal %d baris data soal per workbook", maxQuestionWorkbookRows)
+		}
 		item := WorkbookPreviewRow{
 			ExcelRow:    rowNumber,
 			Stem:        questionValue(row, 0),
@@ -395,6 +402,20 @@ func questionValue(row []string, index int) string {
 		return ""
 	}
 	return strings.TrimSpace(row[index])
+}
+
+func isQuestionWorkbookExampleRow(row []string) bool {
+	for index, expected := range questionWorkbookExampleRow {
+		if questionValue(row, index) != fmt.Sprint(expected) {
+			return false
+		}
+	}
+	for index := len(questionWorkbookExampleRow); index < len(row); index++ {
+		if strings.TrimSpace(row[index]) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func questionFingerprint(stem string, options []string) string {

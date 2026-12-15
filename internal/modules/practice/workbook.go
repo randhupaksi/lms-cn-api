@@ -27,6 +27,10 @@ var practiceWorkbookHeaders = []string{
 	"Kunci (A-F)", "Poin", "Pembahasan",
 }
 
+var practiceWorkbookExampleRow = []any{
+	"Berapakah hasil 2 + 3?", "4", "5", "", "", "", "", "B", 1, "2 + 3 = 5.",
+}
+
 type PracticeWorkbookIssue struct {
 	Field   string `json:"field"`
 	Message string `json:"message"`
@@ -61,9 +65,9 @@ func practiceWorkbookTemplate() ([]byte, error) {
 	if err := xlsxstyle.WriteTableSheet(
 		file,
 		"Soal",
-		"Satu baris untuk satu soal Kuis Latihan. Isi opsi 2–6 secara berurutan; pilih kunci A–F. Poin harus berupa angka Excel.",
+		"Satu baris untuk satu soal Kuis Latihan. Baris 4 adalah contoh format dan diabaikan jika masih utuh; ganti atau hapus sebelum impor. Isi opsi 2–6 secara berurutan; pilih kunci A–F. Poin harus berupa angka Excel.",
 		practiceWorkbookHeaders,
-		nil,
+		[][]any{practiceWorkbookExampleRow},
 		widths,
 	); err != nil {
 		return nil, err
@@ -89,7 +93,7 @@ func parsePracticeWorkbook(data []byte) (PracticeWorkbookPreview, error) {
 	if err != nil || len(rows) < 3 {
 		return PracticeWorkbookPreview{}, fmt.Errorf("header sheet Soal tidak sesuai template")
 	}
-	if len(rows) > maxPracticeWorkbookRows+3 {
+	if len(rows) > maxPracticeWorkbookRows+4 {
 		return PracticeWorkbookPreview{}, fmt.Errorf("maksimal %d baris soal per workbook", maxPracticeWorkbookRows)
 	}
 	if len(rows[2]) != len(practiceWorkbookHeaders) {
@@ -104,11 +108,14 @@ func parsePracticeWorkbook(data []byte) (PracticeWorkbookPreview, error) {
 	preview := PracticeWorkbookPreview{Rows: make([]PracticeWorkbookRow, 0, len(rows)-3)}
 	seen := make(map[string]int)
 	for index, row := range rows[3:] {
-		if practiceWorkbookRowBlank(row) {
+		if practiceWorkbookRowBlank(row) || isPracticeWorkbookExampleRow(row) {
 			continue
 		}
 		rowNumber := index + 4
 		preview.Total++
+		if preview.Total > maxPracticeWorkbookRows {
+			return PracticeWorkbookPreview{}, fmt.Errorf("maksimal %d baris soal per workbook", maxPracticeWorkbookRows)
+		}
 		item := PracticeWorkbookRow{
 			ExcelRow:    rowNumber,
 			Prompt:      practiceWorkbookValue(row, 0),
@@ -364,6 +371,20 @@ func practiceWorkbookValue(row []string, index int) string {
 		return ""
 	}
 	return strings.TrimSpace(row[index])
+}
+
+func isPracticeWorkbookExampleRow(row []string) bool {
+	for index, expected := range practiceWorkbookExampleRow {
+		if practiceWorkbookValue(row, index) != fmt.Sprint(expected) {
+			return false
+		}
+	}
+	for index := len(practiceWorkbookExampleRow); index < len(row); index++ {
+		if strings.TrimSpace(row[index]) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 func practiceQuestionFingerprint(prompt string, options []string) string {

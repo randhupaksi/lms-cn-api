@@ -44,10 +44,10 @@ func parseWorkbook(data []byte, now time.Time) (workbookRows, error) {
 	}
 	result := workbookRows{}
 	for i, row := range materials {
-		if blankRow(row) {
+		if blankRow(row) || isLearningWorkbookExampleRow("Materi", row) {
 			continue
 		}
-		item := MaterialRow{Title: valueAt(row, 0), Description: valueAt(row, 1), Content: valueAt(row, 2), Position: uintAt(row, 3, uint(i+1)), EstimatedMinutes: uintAt(row, 4, 5)}
+		item := MaterialRow{Title: valueAt(row, 0), Description: valueAt(row, 1), Content: valueAt(row, 2), Position: uintAt(row, 3, defaultWorkbookRowPosition("Materi", materials, i)), EstimatedMinutes: uintAt(row, 4, 5)}
 		if item.Title == "" || item.Content == "" {
 			return workbookRows{}, fmt.Errorf("Materi baris %d: judul dan isi materi wajib diisi", i+4)
 		}
@@ -60,7 +60,7 @@ func parseWorkbook(data []byte, now time.Time) (workbookRows, error) {
 		return workbookRows{}, fmt.Errorf("Sheet Materi maksimal berisi %d baris data", maxWorkbookRows)
 	}
 	for i, row := range assignments {
-		if blankRow(row) {
+		if blankRow(row) || isLearningWorkbookExampleRow("Tugas", row) {
 			continue
 		}
 		item := AssignmentRow{Title: valueAt(row, 0), Instructions: valueAt(row, 1)}
@@ -94,7 +94,7 @@ func parseWorkbook(data []byte, now time.Time) (workbookRows, error) {
 	}
 	quizIndex := make(map[string]int)
 	for i, row := range quizzes {
-		if blankRow(row) {
+		if blankRow(row) || isLearningWorkbookExampleRow("Kuis", row) {
 			continue
 		}
 		title := valueAt(row, 0)
@@ -210,9 +210,6 @@ func readRows(f *excelize.File, sheet string, headers []string) ([][]string, err
 	if len(rows) == 0 {
 		return nil, fmt.Errorf("Sheet %s tidak memiliki header template", sheet)
 	}
-	if len(rows) > maxWorkbookRows+3 {
-		return nil, fmt.Errorf("Sheet %s maksimal memiliki %d baris data", sheet, maxWorkbookRows)
-	}
 	if len(rows) < 3 || len(rows[2]) != len(headers) {
 		return nil, fmt.Errorf("Header sheet %s tidak sesuai template", sheet)
 	}
@@ -230,7 +227,45 @@ func readRows(f *excelize.File, sheet string, headers []string) ([][]string, err
 			}
 		}
 	}
+	dataRows := rows[3:]
+	dataCount := 0
+	for _, row := range dataRows {
+		if !blankRow(row) && !isLearningWorkbookExampleRow(sheet, row) {
+			dataCount++
+		}
+	}
+	if dataCount > maxWorkbookRows {
+		return nil, fmt.Errorf("Sheet %s maksimal memiliki %d baris data", sheet, maxWorkbookRows)
+	}
 	return rows[3:], nil
+}
+
+func isLearningWorkbookExampleRow(sheet string, row []string) bool {
+	example, ok := templateExampleRows[sheet]
+	if !ok {
+		return false
+	}
+	for index, expected := range example {
+		if valueAt(row, index) != fmt.Sprint(expected) {
+			return false
+		}
+	}
+	for index := len(example); index < len(row); index++ {
+		if strings.TrimSpace(row[index]) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func defaultWorkbookRowPosition(sheet string, rows [][]string, currentIndex int) uint {
+	position := currentIndex + 1
+	for index := 0; index < currentIndex; index++ {
+		if isLearningWorkbookExampleRow(sheet, rows[index]) {
+			position--
+		}
+	}
+	return uint(max(position, 1))
 }
 
 func blankRow(row []string) bool {

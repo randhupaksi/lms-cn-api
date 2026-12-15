@@ -27,6 +27,17 @@ type Repository struct{ db *gorm.DB }
 
 func NewRepository(db *gorm.DB) *Repository { return &Repository{db: db} }
 
+const quizListSelect = `q.*, c.name AS course_name,
+	(SELECT COUNT(*) FROM practice_quiz_questions qq WHERE qq.quiz_id = q.id) AS question_count,
+	(SELECT COALESCE(SUM(qq.points), 0) FROM practice_quiz_questions qq WHERE qq.quiz_id = q.id) AS max_score,
+	(SELECT COUNT(*) FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ?) AS attempt_count,
+	EXISTS (SELECT 1 FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ? AND qa.status = 'in_progress') AS has_open_attempt,
+	(SELECT MAX(qa.score) FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ? AND qa.status = 'submitted') AS best_score`
+
+func quizListSelectArgs(userID string) []any {
+	return []any{userID, userID, userID}
+}
+
 func (r *Repository) RequireMaterial(ctx context.Context, courseID, materialID string) error {
 	var count int64
 	err := r.db.WithContext(ctx).Table("course_materials").Where("id = ? AND course_id = ? AND status <> ?", materialID, courseID, "archived").Count(&count).Error
@@ -41,12 +52,7 @@ func (r *Repository) RequireMaterial(ctx context.Context, courseID, materialID s
 
 func (r *Repository) ListPaged(ctx context.Context, courseID, role, userID string, page pagination.Request) ([]quizRow, int64, error) {
 	query := r.db.WithContext(ctx).Table("practice_quizzes q").
-		Select(`q.*, c.name AS course_name,
-			(SELECT COUNT(*) FROM practice_quiz_questions qq WHERE qq.quiz_id = q.id) AS question_count,
-			(SELECT COALESCE(SUM(qq.points), 0) FROM practice_quiz_questions qq WHERE qq.quiz_id = q.id) AS max_score,
-			(SELECT COUNT(*) FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ?) AS attempt_count,
-			EXISTS (SELECT 1 FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ? AND qa.status = 'in_progress') AS has_open_attempt,
-			(SELECT MAX(qa.score) FROM practice_quiz_attempts qa WHERE qa.quiz_id = q.id AND qa.student_id = ? AND qa.status = 'submitted') AS best_score`, userID, userID).
+		Select(quizListSelect, quizListSelectArgs(userID)...).
 		Joins("JOIN courses c ON c.id = q.course_id")
 	switch role {
 	case "student":

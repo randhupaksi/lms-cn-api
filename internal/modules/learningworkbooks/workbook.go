@@ -17,9 +17,14 @@ const (
 )
 
 var (
-	materialHeaders   = []string{"Judul", "Ringkasan", "Isi materi", "Urutan", "Menit baca"}
-	assignmentHeaders = []string{"Judul", "Instruksi", "Tenggat WIB (YYYY-MM-DD HH:mm)", "Skor maksimal", "Rubrik JSON opsional"}
-	quizHeaders       = []string{"Judul kuis", "Petunjuk kuis", "Maks. percobaan", "Urutan", "Materi terkait (judul opsional)", "Pertanyaan", "Poin", "Pilihan A", "Pilihan B", "Pilihan C", "Pilihan D", "Kunci (A-D)", "Pembahasan"}
+	materialHeaders     = []string{"Judul", "Ringkasan", "Isi materi", "Urutan", "Menit baca"}
+	assignmentHeaders   = []string{"Judul", "Instruksi", "Tenggat WIB (YYYY-MM-DD HH:mm)", "Skor maksimal", "Rubrik JSON opsional"}
+	quizHeaders         = []string{"Judul kuis", "Petunjuk kuis", "Maks. percobaan", "Urutan", "Materi terkait (judul opsional)", "Pertanyaan", "Poin", "Pilihan A", "Pilihan B", "Pilihan C", "Pilihan D", "Kunci (A-D)", "Pembahasan"}
+	templateExampleRows = map[string][]any{
+		"Materi": {"Pengenalan basis data", "Ringkasan singkat materi.", "Basis data menyimpan dan mengelola informasi secara terstruktur.", 1, 15},
+		"Tugas":  {"Latihan Bab 1", "Jawab pertanyaan berikut berdasarkan materi yang dipelajari.", "2027-01-15 09:30", 100, ""},
+		"Kuis":   {"Kuis pengantar", "Pilih satu jawaban yang benar.", 2, 1, "", "Berapakah hasil 2 + 3?", 1, "4", "5", "", "", "B", "2 + 3 = 5."},
+	}
 )
 
 func templateWorkbook() ([]byte, error) {
@@ -35,12 +40,13 @@ func templateWorkbook() ([]byte, error) {
 		name    string
 		headers []string
 		note    string
+		rows    [][]any
 	}{
-		{"Materi", materialHeaders, "Satu baris untuk satu materi. Isi materi dapat berupa teks biasa; teks diimpor sebagai konten terformat dasar."},
-		{"Tugas", assignmentHeaders, "Tugas masuk sebagai draft. Tenggat wajib menggunakan waktu WIB pada masa depan. Rubrik opsional ditulis sebagai array JSON."},
-		{"Kuis", quizHeaders, "Satu baris untuk satu pertanyaan. Ulangi judul kuis dan pengaturannya pada semua baris dalam kuis yang sama. Kuis masuk sebagai draft."},
+		{"Materi", materialHeaders, "Satu baris untuk satu materi. Baris 4 adalah contoh format dan diabaikan saat belum diubah; ganti atau hapus sebelum impor.", [][]any{templateExampleRows["Materi"]}},
+		{"Tugas", assignmentHeaders, "Tugas masuk sebagai draft. Baris 4 adalah contoh format dan diabaikan saat belum diubah; tenggat wajib WIB dan berada di masa depan. Rubrik opsional ditulis sebagai array JSON.", [][]any{templateExampleRows["Tugas"]}},
+		{"Kuis", quizHeaders, "Satu baris untuk satu pertanyaan. Baris 4 adalah contoh format dan diabaikan saat belum diubah. Ulangi judul kuis dan pengaturannya pada semua baris dalam kuis yang sama.", [][]any{templateExampleRows["Kuis"]}},
 	} {
-		if err := writeDataSheet(f, sheet.name, sheet.headers, sheet.note, nil, maxWorkbookRows); err != nil {
+		if err := writeDataSheet(f, sheet.name, sheet.headers, sheet.note, sheet.rows, maxWorkbookRows); err != nil {
 			return nil, err
 		}
 	}
@@ -104,7 +110,7 @@ func writeGuide(f *excelize.File) error {
 		{"CITRA NEGARA LMS · PUSAT DATA PEMBELAJARAN"},
 		{"Template materi, tugas, dan kuis latihan untuk satu course."},
 		{"Mulai di sini", "Cara menggunakan workbook"},
-		{"1", "Isi baris pada sheet Materi, Tugas, atau Kuis. Baris contoh dapat diganti atau dihapus."},
+		{"1", "Baris 4 pada setiap sheet adalah contoh format. Baris contoh diabaikan jika masih utuh; ganti nilainya atau hapus sebelum impor."},
 		{"2", "Semua data yang diimpor menjadi draft. Tinjau kembali lalu publikasikan dari LMS."},
 		{"3", "Judul dalam kategori yang sama harus unik dalam course. Impor ditolak seluruhnya jika ada satu baris bermasalah."},
 		{"4", "Tenggat tugas ditulis dalam WIB: YYYY-MM-DD HH:mm. Contoh: 2027-01-15 09:30."},
