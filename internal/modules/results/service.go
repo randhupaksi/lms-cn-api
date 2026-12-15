@@ -27,24 +27,8 @@ func NewService(repository *Repository, academicsService academics.CourseManager
 }
 
 func (s *Service) ListScoped(ctx context.Context, actor authz.Principal, filter ListFilter, page pagination.Request) ([]Response, int64, error) {
-	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin), string(users.RoleTeacher)); err != nil {
+	if err := s.requireListScope(ctx, actor, filter); err != nil {
 		return nil, 0, err
-	}
-	if filter.ExamID != "" {
-		courseID, err := s.repository.ExamCourseID(ctx, filter.ExamID)
-		if err != nil {
-			return nil, 0, mapResultError(err)
-		}
-		if filter.CourseID != "" && filter.CourseID != courseID {
-			return nil, 0, apperror.New(http.StatusBadRequest, "RESULT_SCOPE_INVALID", "Ujian tidak termasuk dalam course yang dipilih")
-		}
-		if err := s.academics.RequireCourseManager(ctx, actor, courseID); err != nil {
-			return nil, 0, err
-		}
-	} else if filter.CourseID != "" {
-		if err := s.academics.RequireCourseManager(ctx, actor, filter.CourseID); err != nil {
-			return nil, 0, err
-		}
 	}
 	filter.Search = strings.TrimSpace(filter.Search)
 	rows, total, err := s.repository.ListScoped(ctx, actor.Role, actor.UserID, filter, page)
@@ -58,15 +42,39 @@ func (s *Service) ListScoped(ctx context.Context, actor authz.Principal, filter 
 	return result, total, nil
 }
 
-func (s *Service) ExportByExam(ctx context.Context, actor authz.Principal, examID string) ([]Response, error) {
-	courseID, err := s.repository.ExamCourseID(ctx, examID)
+func (s *Service) requireListScope(ctx context.Context, actor authz.Principal, filter ListFilter) error {
+	if err := actor.RequireRole(string(users.RoleSuperadmin), string(users.RolePrincipal), string(users.RoleCurriculum), string(users.RoleAdmin), string(users.RoleTeacher)); err != nil {
+		return err
+	}
+	if filter.ExamID != "" {
+		courseID, err := s.repository.ExamCourseID(ctx, filter.ExamID)
+		if err != nil {
+			return mapResultError(err)
+		}
+		if filter.CourseID != "" && filter.CourseID != courseID {
+			return apperror.New(http.StatusBadRequest, "RESULT_SCOPE_INVALID", "Ujian tidak termasuk dalam course yang dipilih")
+		}
+		if err := s.academics.RequireCourseManager(ctx, actor, courseID); err != nil {
+			return err
+		}
+	} else if filter.CourseID != "" {
+		if err := s.academics.RequireCourseManager(ctx, actor, filter.CourseID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) ExportReport(ctx context.Context, actor authz.Principal, filter ListFilter) ([]byte, error) {
+	if err := s.requireListScope(ctx, actor, filter); err != nil {
+		return nil, err
+	}
+	filter.Search = strings.TrimSpace(filter.Search)
+	rows, err := s.repository.ExportScoped(ctx, actor.Role, actor.UserID, filter)
 	if err != nil {
 		return nil, mapResultError(err)
 	}
-	if err := s.academics.RequireCourseManager(ctx, actor, courseID); err != nil {
-		return nil, err
-	}
-	rows, err := s.repository.ExportByExam(ctx, examID)
+	courseName, examTitle, err := s.repository.ReportScopeLabels(ctx, filter.CourseID, filter.ExamID)
 	if err != nil {
 		return nil, mapResultError(err)
 	}
@@ -74,7 +82,11 @@ func (s *Service) ExportByExam(ctx context.Context, actor authz.Principal, examI
 	for index, row := range rows {
 		result[index] = toResponse(row, true)
 	}
-	return result, nil
+	data, err := resultReportWorkbook(result, resultReportFilters{Search: filter.Search, CourseName: courseName, ExamTitle: examTitle}, s.now())
+	if err != nil {
+		return nil, apperror.Wrap(http.StatusInternalServerError, "RESULT_EXPORT_FAILED", "Gagal membuat laporan hasil ujian", err)
+	}
+	return data, nil
 }
 
 func (s *Service) PublishByExam(ctx context.Context, actor authz.Principal, examID string) (int64, error) {

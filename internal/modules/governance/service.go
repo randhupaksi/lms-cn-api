@@ -252,6 +252,42 @@ func (s *Service) SystemReport(ctx context.Context, a authz.Principal, yearID, c
 	return report, nil
 }
 
+func (s *Service) ExportSystemReport(ctx context.Context, a authz.Principal, yearID, classID string, months int) ([]byte, error) {
+	report, err := s.SystemReport(ctx, a, yearID, classID, months, 1, 100)
+	if err != nil {
+		return nil, err
+	}
+
+	courses, total, err := s.repository.Reports(ctx, strings.TrimSpace(yearID), strings.TrimSpace(classID), 1, 10001)
+	if err != nil {
+		return nil, failure(err)
+	}
+	if total > 10000 {
+		return nil, apperror.New(http.StatusUnprocessableEntity, "EXPORT_TOO_LARGE", "Persempit filter agar laporan tidak melebihi 10.000 course")
+	}
+	report.Courses = courses
+	yearName, className := "", ""
+	if len(report.Classes) > 0 {
+		yearName = report.Classes[0].YearName
+		if strings.TrimSpace(classID) != "" {
+			className = report.Classes[0].Name
+		}
+	}
+	if yearName == "" && len(courses) > 0 {
+		yearName = courses[0].YearName
+	}
+	if className == "" && len(courses) > 0 && strings.TrimSpace(classID) != "" {
+		className = courses[0].ClassName
+	}
+	if yearName == "" && strings.TrimSpace(yearID) != "" {
+		yearName = "ID: " + strings.TrimSpace(yearID)
+	}
+	if className == "" && strings.TrimSpace(classID) != "" {
+		className = "ID: " + strings.TrimSpace(classID)
+	}
+	return systemReportWorkbook(report, yearName, className)
+}
+
 func completeSystemReportTrend(rows []SystemReportActivityPoint, from time.Time, months int) []SystemReportActivityPoint {
 	byMonth := make(map[string]SystemReportActivityPoint, len(rows))
 	for _, row := range rows {

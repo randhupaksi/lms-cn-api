@@ -30,6 +30,7 @@ func (h *Handler) RegisterRoutes(group *gin.RouterGroup) {
 	adminReports := group.Group("")
 	adminReports.Use(middleware.RequireRoles("admin", "superadmin"))
 	adminReports.GET("/system-reports", h.systemReport)
+	adminReports.GET("/system-reports/export", h.exportSystemReport)
 	coordinator := group.Group("")
 	coordinator.Use(middleware.RequireRoles("superadmin", "principal", "curriculum"))
 	coordinator.GET("/exams", h.exams)
@@ -124,14 +125,9 @@ func (h *Handler) reports(c *gin.Context) {
 	response.SuccessWithMeta(c, 200, "Laporan berhasil dimuat", v, p.Meta(n))
 }
 func (h *Handler) systemReport(c *gin.Context) {
-	months := 12
-	if raw := strings.TrimSpace(c.Query("months")); raw != "" {
-		value, err := strconv.Atoi(raw)
-		if err != nil {
-			response.FromError(c, apperror.New(http.StatusUnprocessableEntity, "INVALID_REPORT_PERIOD", "Periode laporan harus 6 atau 12 bulan"))
-			return
-		}
-		months = value
+	months, ok := systemReportMonths(c)
+	if !ok {
+		return
 	}
 	principal, _ := middleware.Principal(c)
 	p := pagination.FromContext(c)
@@ -141,6 +137,39 @@ func (h *Handler) systemReport(c *gin.Context) {
 		return
 	}
 	response.Success(c, http.StatusOK, "Laporan sistem berhasil dimuat", value)
+}
+
+func (h *Handler) exportSystemReport(c *gin.Context) {
+	months, ok := systemReportMonths(c)
+	if !ok {
+		return
+	}
+	principal, _ := middleware.Principal(c)
+	workbook, err := h.service.ExportSystemReport(
+		c.Request.Context(), principal, c.Query("year_id"), c.Query("class_id"), months,
+	)
+	if err != nil {
+		response.FromError(c, err)
+		return
+	}
+	response.WorkbookAttachment(c, "citra-negara-laporan-sistem.xlsx", workbook)
+}
+
+func systemReportMonths(c *gin.Context) (int, bool) {
+	months := 12
+	if raw := strings.TrimSpace(c.Query("months")); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil {
+			response.FromError(c, apperror.New(http.StatusUnprocessableEntity, "INVALID_REPORT_PERIOD", "Periode laporan harus 6 atau 12 bulan"))
+			return 0, false
+		}
+		months = value
+	}
+	if months != 6 && months != 12 {
+		response.FromError(c, apperror.New(http.StatusUnprocessableEntity, "INVALID_REPORT_PERIOD", "Periode laporan harus 6 atau 12 bulan"))
+		return 0, false
+	}
+	return months, true
 }
 func (h *Handler) export(c *gin.Context) {
 	a, _ := middleware.Principal(c)
