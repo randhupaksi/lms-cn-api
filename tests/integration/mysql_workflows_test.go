@@ -139,7 +139,8 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 	admin := users.User{ID: recordid.New(), Identifier: "admin." + unique, FullName: "Synthetic Admin", Role: users.RoleAdmin, Status: users.StatusActive, PasswordHash: string(studentHash)}
 	principal := users.User{ID: recordid.New(), Identifier: "principal." + unique, FullName: "Synthetic Principal", Role: users.RolePrincipal, Status: users.StatusActive, PasswordHash: string(studentHash)}
 	superadmin := users.User{ID: recordid.New(), Identifier: "superadmin." + unique, FullName: "Synthetic Superadmin", Role: users.RoleSuperadmin, Status: users.StatusActive, PasswordHash: string(studentHash)}
-	year := academics.AcademicYear{ID: recordid.New(), Name: "Year " + unique, Status: "active", StartsOn: now.AddDate(0, -1, 0), EndsOn: now.AddDate(0, 1, 0)}
+	// Keep the fixture year open beyond the schedule workflow's rolling future dates.
+	year := academics.AcademicYear{ID: recordid.New(), Name: "Year " + unique, Status: "active", StartsOn: now.AddDate(0, -1, 0), EndsOn: now.AddDate(0, 2, 0)}
 	class := academics.ClassGroup{ID: recordid.New(), AcademicYearID: year.ID, Name: "Synthetic Class", GradeLevel: 12}
 	otherYear := academics.AcademicYear{ID: recordid.New(), Name: "Other Year " + unique, Status: "active", StartsOn: now.AddDate(-1, 0, 0), EndsOn: now.AddDate(0, -1, 0)}
 	otherClass := academics.ClassGroup{ID: recordid.New(), AcademicYearID: otherYear.ID, Name: "Synthetic Other Class", GradeLevel: 11}
@@ -504,12 +505,18 @@ func TestMySQLSchoolWorkflows(t *testing.T) {
 		if _, err := academicService.UpdateSubject(ctx, adminActor, subject.ID, academics.UpdateSubjectRequest{Code: subject.Code, Name: subject.Name, IsActive: &inactive}); err != nil {
 			t.Fatalf("deactivate synthetic subject: %v", err)
 		}
-		if _, err := adminSchedules.SavePlan(ctx, adminActor, schedules.SavePlanRequest{CourseID: course.ID, TeacherID: teacher.ID, EffectiveFrom: date(monday.AddDate(0, 0, 28)), Slots: []schedules.SlotInput{{Weekday: 1, StartsAt: "13:00", EndsAt: "14:00"}}}, ""); err == nil {
+		futureScheduleDate := monday.AddDate(0, 0, 28)
+		futureScheduleDateText := date(futureScheduleDate)
+		yearStartsOnText, yearEndsOnText := date(year.StartsOn), date(year.EndsOn)
+		if futureScheduleDateText < yearStartsOnText || futureScheduleDateText > yearEndsOnText {
+			t.Fatalf("schedule preservation date %s must be within fixture academic year %s..%s", futureScheduleDateText, yearStartsOnText, yearEndsOnText)
+		}
+		if _, err := adminSchedules.SavePlan(ctx, adminActor, schedules.SavePlanRequest{CourseID: course.ID, TeacherID: teacher.ID, EffectiveFrom: futureScheduleDateText, Slots: []schedules.SlotInput{{Weekday: 1, StartsAt: "13:00", EndsAt: "14:00"}}}, ""); err == nil {
 			t.Fatal("a new weekly plan was accepted for an inactive subject")
 		}
-		afterSubjectDeactivation, err := teacherSchedule.TeacherOccurrences(ctx, primaryActor, date(monday.AddDate(0, 0, 28)), date(monday.AddDate(0, 0, 28)))
+		afterSubjectDeactivation, err := teacherSchedule.TeacherOccurrences(ctx, primaryActor, futureScheduleDateText, futureScheduleDateText)
 		if err != nil || len(afterSubjectDeactivation) != 2 {
-			t.Fatalf("deactivating a subject should preserve existing active weekly slots: occurrences=%d error=%v", len(afterSubjectDeactivation), err)
+			t.Fatalf("deactivating a subject should preserve existing active weekly slots on %s within academic year %s..%s: occurrences=%d error=%v", futureScheduleDateText, yearStartsOnText, yearEndsOnText, len(afterSubjectDeactivation), err)
 		}
 		active := true
 		if _, err := academicService.UpdateSubject(ctx, adminActor, subject.ID, academics.UpdateSubjectRequest{Code: subject.Code, Name: subject.Name, IsActive: &active}); err != nil {
