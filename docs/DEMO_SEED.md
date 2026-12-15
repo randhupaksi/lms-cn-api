@@ -49,10 +49,26 @@ resetting credentials or status. Students with an existing class placement are
 not moved. Course access is derived from the active student placement, so the
 seed does not create manual student Course-membership rows.
 
-Seeded account identifiers are `admin`, `admin.02`, `superadmin`,
-`superadmin.01`, `kepala.sekolah`, `kurikulum`, `guru.01` through `guru.06`, and
-`siswa.01` through `siswa.27`. Every newly created account uses the password
-supplied through `DEMO_SEED_PASSWORD`.
+Seeded staff account identifiers are `admin`, `admin.02`, `superadmin`,
+`superadmin.01`, `kepala.sekolah`, `kurikulum`, and `guru.01` through `guru.06`.
+Twenty-seven synthetic students are placed in the example classes and log in
+using NIS `CN260001` through `CN260027`; their NISN values are ten digits
+(`0260000001` through `0260000027`), including a leading-zero example. One
+additional fictional student, Alya Prameswari (`CN260028` / `0260000028`), is
+seeded without a class placement so Admin can review that empty state. The
+seed leaves that relationship unset and preserves a later Admin placement.
+Older seeded student usernames are not used as NIS. Every newly created
+account uses the password supplied through `DEMO_SEED_PASSWORD`.
+
+Learning records show distinct supported states: a learner can have no
+submission row, work submitted and awaiting grading, graded work, or returned
+work with feedback. Published practice quizzes have both attempted and
+not-started learners, and a sample attempt contains correct and incorrect
+answers. Exam examples include a learner currently in progress, a submitted
+attempt with an unpublished draft result, participants who have not started,
+and historical exams with published results. Draft and future exams keep their
+publication and timing fields consistent. These examples are refreshed with
+stable IDs; seeding twice does not add duplicate rows.
 
 ## Synthetic school examples
 
@@ -65,9 +81,9 @@ only an X PH class; it does not imply XI or XII PH classes are established.
 Class labels, course pairings, subject names, teacher/student accounts,
 identifiers, schedules, holidays, announcements, assignments, questions,
 submissions, exams, scores, and feedback are fictional examples. They are not
-an official school timetable or curriculum. The current schema has no major or
-program entity, so the program acronym appears only in the example class label;
-no new schema is introduced for it.
+an official school timetable or curriculum. The existing `class_majors` master
+is the relational source for program codes; class labels are generated from
+the stored grade, major, and room number.
 
 Three established class rows keep their existing seed IDs so Course, exam,
 and result references remain intact; their displayed program label is PPLG. The

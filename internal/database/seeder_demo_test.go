@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"lms-cn-api/internal/modules/academics"
 	"lms-cn-api/internal/modules/users"
 )
 
@@ -42,15 +43,97 @@ func TestStudentDefinitionsUseStableSyntheticIdentities(t *testing.T) {
 	}
 }
 
+func TestUnplacedStudentIsStableAndExcludedFromClassPlacement(t *testing.T) {
+	unplaced := demoUnplacedStudentDefinition()
+	if unplaced.role != users.RoleStudent || unplaced.identifier != "siswa.belum-ditempatkan" || unplaced.fullName == "" {
+		t.Fatalf("unexpected unplaced student definition: %#v", unplaced)
+	}
+	if unplaced.nis != "CN260028" || unplaced.nisn != "0260000028" || len(unplaced.nis) > 10 || len(unplaced.nisn) != 10 {
+		t.Fatalf("unplaced student must keep distinct bounded synthetic identities: %#v", unplaced)
+	}
+
+	definitions := demoUserDefinitions()
+	occurrences := 0
+	for _, definition := range definitions {
+		if definition.suffix == unplaced.suffix {
+			occurrences++
+		}
+	}
+	if occurrences != 1 {
+		t.Fatalf("unplaced account suffix must appear once in seeded users, got %d", occurrences)
+	}
+	for _, definition := range demoStudentDefinitions() {
+		if definition.suffix == unplaced.suffix {
+			t.Fatal("unplaced account must not enter the placed learner roster")
+		}
+	}
+}
+
+func TestDemoAssignmentLifecycleUsesSupportedStatesAndMissingRows(t *testing.T) {
+	seen := map[string]bool{}
+	seenMissingSubmission := false
+	for kind := 0; kind < 3; kind++ {
+		for studentPosition := 0; studentPosition < 6; studentPosition++ {
+			status := demoSubmissionStatus(kind, studentPosition)
+			switch status {
+			case "submitted", "graded", "returned":
+				seen[status] = true
+			case "":
+				seenMissingSubmission = true
+			default:
+				t.Errorf("assignment kind %d produced unsupported submission status %q", kind, status)
+			}
+		}
+	}
+	for _, status := range []string{"submitted", "graded", "returned"} {
+		if !seen[status] {
+			t.Errorf("demo lifecycle is missing submission state %q", status)
+		}
+	}
+	if !seenMissingSubmission {
+		t.Fatal("students with no submission must remain absent instead of receiving a zero-score row")
+	}
+}
+
+func TestDemoExamLifecycleDatesMatchPublicationStates(t *testing.T) {
+	now := time.Date(2026, time.December, 15, 10, 0, 0, 0, time.UTC)
+	activeStart, activeEnd, activeStatus, activePublished := demoExamSchedule(0, demoExamActive, now)
+	if activeStatus != "published" || !activeStart.Before(now) || !activeEnd.After(now) || activePublished == nil {
+		t.Fatal("active exam should be published and currently open")
+	}
+
+	historicalStart, historicalEnd, historicalStatus, historicalPublished := demoExamSchedule(0, demoExamHistorical, now)
+	if historicalStatus != "closed" || !historicalEnd.After(historicalStart) || historicalPublished == nil || !historicalPublished.After(historicalEnd) {
+		t.Fatal("historical exam should close before its publication timestamp")
+	}
+
+	upcomingStart, upcomingEnd, upcomingStatus, upcomingPublished := demoExamSchedule(0, demoExamUpcoming, now)
+	if upcomingStatus != "published" || !upcomingStart.After(now) || !upcomingEnd.After(upcomingStart) || upcomingPublished == nil || !upcomingPublished.Before(upcomingStart) {
+		t.Fatal("upcoming exam should be published before its future start time")
+	}
+
+	draftStart, draftEnd, draftStatus, draftPublished := demoExamSchedule(0, demoExamDraft, now)
+	if draftStatus != "draft" || !draftStart.After(now) || !draftEnd.After(draftStart) || draftPublished != nil {
+		t.Fatal("draft exam should remain unpublished and scheduled in the future")
+	}
+}
+
 func TestClassesRepresentSixProgramsWithoutUnverifiedHotelGrades(t *testing.T) {
 	classes := demoClassGroups(seedID(100))
 	if len(classes) != 9 {
 		t.Fatalf("expected nine example class groups, got %d", len(classes))
 	}
 	programs := map[string]bool{"PPLG": false, "TJKT": false, "DKV": false, "PM": false, "MPLB": false, "PH": false}
+	majorByID := make(map[string]string, len(demoClassMajorDefinitions()))
+	for _, major := range demoClassMajorDefinitions() {
+		majorByID[major.ID] = major.Code
+	}
 	for _, classGroup := range classes {
 		if strings.Contains(strings.ToLower(classGroup.Name), "demo") {
 			t.Errorf("class label contains the reserved marker: %q", classGroup.Name)
+		}
+		if classGroup.MajorID == nil || classGroup.ClassNumber == nil || *classGroup.ClassNumber < 1 {
+			t.Errorf("seeded class %q is missing its structured attributes", classGroup.Name)
 		}
 		fields := strings.Fields(classGroup.Name)
 		if len(fields) < 3 {
@@ -63,6 +146,12 @@ func TestClassesRepresentSixProgramsWithoutUnverifiedHotelGrades(t *testing.T) {
 		if program == "PH" && grade != "X" {
 			t.Errorf("hotel program example must remain in grade X until upper-grade classes are verified: %q", classGroup.Name)
 		}
+		if classGroup.MajorID != nil && classGroup.ClassNumber != nil {
+			canonical, err := academics.FormatClassGroupName(classGroup.GradeLevel, majorByID[*classGroup.MajorID], *classGroup.ClassNumber)
+			if err != nil || canonical != classGroup.Name {
+				t.Errorf("seeded class name %q does not match its canonical attributes", classGroup.Name)
+			}
+		}
 	}
 	for _, subject := range demoSubjectDefinitions() {
 		if strings.Contains(strings.ToLower(subject.Name), "demo") {
@@ -72,6 +161,22 @@ func TestClassesRepresentSixProgramsWithoutUnverifiedHotelGrades(t *testing.T) {
 	for program, found := range programs {
 		if !found {
 			t.Errorf("missing example class for program %s", program)
+		}
+	}
+}
+
+func TestDemoClassesUsePersistedMajorIDs(t *testing.T) {
+	majorDefinitions := demoClassMajorDefinitions()
+	persistedPPLGID := seedLegacyID(120)
+	for index := range majorDefinitions {
+		if majorDefinitions[index].Code == "PPLG" {
+			majorDefinitions[index].ID = persistedPPLGID
+		}
+	}
+
+	for _, classGroup := range demoClassGroupsWithMajors(seedID(100), majorDefinitions) {
+		if strings.Contains(classGroup.Name, "PPLG") && (classGroup.MajorID == nil || *classGroup.MajorID != persistedPPLGID) {
+			t.Errorf("class %q should reference the persisted PPLG ID %q, got %#v", classGroup.Name, persistedPPLGID, classGroup.MajorID)
 		}
 	}
 }

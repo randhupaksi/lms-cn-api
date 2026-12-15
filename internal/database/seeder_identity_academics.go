@@ -15,6 +15,8 @@ import (
 type demoUserDefinition struct {
 	suffix           int
 	identifier       string
+	nis              string
+	nisn             string
 	fullName         string
 	role             users.Role
 	previousIDs      []string
@@ -72,7 +74,16 @@ func demoUserDefinitions() []demoUserDefinition {
 		{suffix: 30, identifier: "superadmin", fullName: "Superadmin Citra Negara", role: users.RoleSuperadmin, previousFullName: []string{"Superadmin Demo 02"}},
 		{suffix: 31, identifier: "guru.06", fullName: "Guru 06", role: users.RoleTeacher, previousIDs: []string{"demo.guru.06", "guru"}, previousFullName: []string{"Guru Demo 06"}},
 	}
-	return append(definitions, demoStudentDefinitions()...)
+	definitions = append(definitions, demoStudentDefinitions()...)
+	return append(definitions, demoUnplacedStudentDefinition())
+}
+
+func demoUnplacedStudentDefinition() demoUserDefinition {
+	return demoUserDefinition{
+		suffix: 37, identifier: "siswa.belum-ditempatkan",
+		nis: "CN260028", nisn: "0260000028",
+		fullName: "Alya Prameswari", role: users.RoleStudent,
+	}
 }
 
 func demoStudentDefinitions() []demoUserDefinition {
@@ -100,8 +111,9 @@ func demoStudentDefinitions() []demoUserDefinition {
 		}
 		definitions = append(definitions, demoUserDefinition{
 			suffix: suffix, identifier: fmt.Sprintf("siswa.%02d", index),
+			nis: fmt.Sprintf("CN26%04d", index), nisn: fmt.Sprintf("026000%04d", index),
 			fullName: fmt.Sprintf("Siswa %02d", index), role: users.RoleStudent,
-			previousIDs:      append([]string{fmt.Sprintf("demo.siswa.%02d", index)}, previous[suffix]...),
+			previousIDs:      append([]string{fmt.Sprintf("demo.siswa.%02d", index), fmt.Sprintf("siswa.%02d", index)}, previous[suffix]...),
 			previousFullName: []string{fmt.Sprintf("Siswa Demo %02d", index)},
 		})
 	}
@@ -125,10 +137,23 @@ func seedDemoUser(tx *gorm.DB, definition demoUserDefinition, passwordHash strin
 		for _, previousName := range definition.previousFullName {
 			legacyName = legacyName || existing.FullName == previousName
 		}
-		if !legacyIdentifier && !legacyName {
+		canonicalIdentity := existing.Identifier == definition.identifier && existing.FullName == definition.fullName
+		if !legacyIdentifier && !legacyName && !canonicalIdentity {
 			return existing, nil
 		}
-		updates := make(map[string]any, 2)
+		updates := make(map[string]any, 4)
+		if definition.role == users.RoleStudent && existing.Role == users.RoleStudent {
+			if existing.NIS == nil || *existing.NIS == "" {
+				if definition.nis != "" {
+					updates["nis"] = definition.nis
+				}
+			}
+			if existing.NISN == nil || *existing.NISN == "" {
+				if definition.nisn != "" {
+					updates["nisn"] = definition.nisn
+				}
+			}
+		}
 		if legacyIdentifier && existing.Identifier != definition.identifier {
 			var conflicting users.User
 			conflictErr := tx.Where("identifier = ? AND id <> ?", definition.identifier, id).First(&conflicting).Error
@@ -148,8 +173,14 @@ func seedDemoUser(tx *gorm.DB, definition demoUserDefinition, passwordHash strin
 				return users.User{}, updateErr
 			}
 		}
-		if legacyIdentifier {
-			existing.Identifier = definition.identifier
+		if next, ok := updates["identifier"].(string); ok {
+			existing.Identifier = next
+		}
+		if next, ok := updates["nis"].(string); ok {
+			existing.NIS = &next
+		}
+		if next, ok := updates["nisn"].(string); ok {
+			existing.NISN = &next
 		}
 		if legacyName {
 			existing.FullName = definition.fullName
@@ -175,6 +206,10 @@ func seedDemoUser(tx *gorm.DB, definition demoUserDefinition, passwordHash strin
 		PasswordHash:       passwordHash,
 		MustChangePassword: false,
 	}
+	if definition.role == users.RoleStudent {
+		nis, nisn := definition.nis, definition.nisn
+		seeded.NIS, seeded.NISN = &nis, &nisn
+	}
 	if createErr := tx.Create(&seeded).Error; createErr != nil {
 		return users.User{}, createErr
 	}
@@ -197,8 +232,12 @@ func seedDemoAcademics(tx *gorm.DB, dataset *demoDataset, now time.Time) error {
 	if err := seedRecord(tx, &dataset.year); err != nil {
 		return fmt.Errorf("academic year: %w", err)
 	}
+	majors, err := seedDemoClassMajors(tx)
+	if err != nil {
+		return err
+	}
 
-	dataset.classes = demoClassGroups(dataset.year.ID)
+	dataset.classes = demoClassGroupsWithMajors(dataset.year.ID, majors)
 	for index := range dataset.classes {
 		if err := seedRecord(tx, &dataset.classes[index]); err != nil {
 			return fmt.Errorf("class group %s: %w", dataset.classes[index].Name, err)
@@ -297,16 +336,87 @@ func demoSubjectDefinitions() []academics.Subject {
 }
 
 func demoClassGroups(academicYearID string) []academics.ClassGroup {
-	return []academics.ClassGroup{
-		{ID: seedID(101), AcademicYearID: academicYearID, Name: "XII PPLG 1", GradeLevel: 12},
-		{ID: seedID(102), AcademicYearID: academicYearID, Name: "XII PPLG 2", GradeLevel: 12},
-		{ID: seedID(103), AcademicYearID: academicYearID, Name: "XI PPLG 1", GradeLevel: 11},
-		{ID: seedID(104), AcademicYearID: academicYearID, Name: "X PPLG 1", GradeLevel: 10},
-		{ID: seedID(105), AcademicYearID: academicYearID, Name: "X TJKT 1", GradeLevel: 10},
-		{ID: seedID(106), AcademicYearID: academicYearID, Name: "X DKV 1", GradeLevel: 10},
-		{ID: seedID(107), AcademicYearID: academicYearID, Name: "X PM 1", GradeLevel: 10},
-		{ID: seedID(108), AcademicYearID: academicYearID, Name: "X MPLB 1", GradeLevel: 10},
-		{ID: seedID(109), AcademicYearID: academicYearID, Name: "X PH 1", GradeLevel: 10},
+	return demoClassGroupsWithMajors(academicYearID, demoClassMajorDefinitions())
+}
+
+func demoClassGroupsWithMajors(academicYearID string, majorDefinitions []academics.ClassMajor) []academics.ClassGroup {
+	majors := make(map[string]academics.ClassMajor, len(majorDefinitions))
+	for _, major := range majorDefinitions {
+		majors[major.Code] = major
+	}
+	type definition struct {
+		id, grade int
+		major     string
+		number    int
+	}
+	definitions := []definition{
+		{101, 12, "PPLG", 1}, {102, 12, "PPLG", 2}, {103, 11, "PPLG", 1},
+		{104, 10, "PPLG", 1}, {105, 10, "TJKT", 1}, {106, 10, "DKV", 1},
+		{107, 10, "PM", 1}, {108, 10, "MPLB", 1}, {109, 10, "PH", 1},
+	}
+	classes := make([]academics.ClassGroup, 0, len(definitions))
+	for _, item := range definitions {
+		major, ok := majors[item.major]
+		if !ok {
+			panic("missing demo class major definition")
+		}
+		majorID, number := major.ID, item.number
+		name, err := academics.FormatClassGroupName(item.grade, major.Code, number)
+		if err != nil {
+			panic("invalid demo class structure")
+		}
+		classes = append(classes, academics.ClassGroup{
+			ID: seedID(item.id), AcademicYearID: academicYearID, Name: name,
+			GradeLevel: item.grade, MajorID: &majorID, ClassNumber: &number,
+		})
+	}
+	return classes
+}
+
+func seedDemoClassMajors(tx *gorm.DB) ([]academics.ClassMajor, error) {
+	// Resolve by code: migrations may store legacy UUIDs while seedID returns
+	// compact record IDs, so demo classes must use the persisted foreign key.
+	definitions := demoClassMajorDefinitions()
+	majors := make([]academics.ClassMajor, 0, len(definitions))
+	for _, definition := range definitions {
+		var existing academics.ClassMajor
+		err := tx.Where("code = ?", definition.Code).First(&existing).Error
+		if err == nil {
+			majors = append(majors, existing)
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("read class major %s: %w", definition.Code, err)
+		}
+
+		var idOwner academics.ClassMajor
+		err = tx.First(&idOwner, "id = ?", definition.ID).Error
+		if err == nil {
+			if idOwner.Code != definition.Code {
+				return nil, fmt.Errorf("demo class major ID %s is already used by %s", definition.ID, idOwner.Code)
+			}
+			majors = append(majors, idOwner)
+			continue
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, fmt.Errorf("check class major ID %s: %w", definition.ID, err)
+		}
+		if err := tx.Create(&definition).Error; err != nil {
+			return nil, fmt.Errorf("create class major %s: %w", definition.Code, err)
+		}
+		majors = append(majors, definition)
+	}
+	return majors, nil
+}
+
+func demoClassMajorDefinitions() []academics.ClassMajor {
+	return []academics.ClassMajor{
+		{ID: seedID(120), Code: "PPLG", Name: "Pengembangan Perangkat Lunak dan Gim", IsActive: true},
+		{ID: seedID(121), Code: "TJKT", Name: "Teknik Jaringan Komputer dan Telekomunikasi", IsActive: true},
+		{ID: seedID(122), Code: "DKV", Name: "Desain Komunikasi Visual", IsActive: true},
+		{ID: seedID(123), Code: "PM", Name: "Pemasaran", IsActive: true},
+		{ID: seedID(124), Code: "MPLB", Name: "Manajemen Perkantoran dan Layanan Bisnis", IsActive: true},
+		{ID: seedID(125), Code: "PH", Name: "Perhotelan", IsActive: true},
 	}
 }
 

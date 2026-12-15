@@ -38,6 +38,8 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	if err := SeedDemoData(context.Background(), tx, "Synthetic-demo-password"); err != nil {
 		t.Fatalf("initial seed failed: %v", err)
 	}
+	assertDemoSeedLifecycle(t, tx)
+	seedCountsBeforeRestart := demoSeedLifecycleCounts(t, tx)
 	var beforeCount int64
 	tx.Model(&users.User{}).Count(&beforeCount)
 	hash, _ := bcrypt.GenerateFromPassword([]byte("Synthetic-restart-fixture"), bcrypt.MinCost)
@@ -72,8 +74,19 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	}).Error; err != nil {
 		t.Fatalf("legacy schedule fixture failed: %v", err)
 	}
+	placedStudentID := seedID(demoUnplacedStudentDefinition().suffix)
+	placedClassID := seedID(101)
+	if err := tx.Model(&users.User{}).Where("id = ? AND class_group_id IS NULL", placedStudentID).Update("class_group_id", placedClassID).Error; err != nil {
+		t.Fatalf("admin placement fixture failed: %v", err)
+	}
 	if err := SeedDemoData(context.Background(), tx, "Synthetic-demo-password"); err != nil {
 		t.Fatalf("restart seed failed: %v", err)
+	}
+	seedCountsAfterRestart := demoSeedLifecycleCounts(t, tx)
+	for table, before := range seedCountsBeforeRestart {
+		if after := seedCountsAfterRestart[table]; after != before {
+			t.Errorf("restart duplicated rows in %s: before=%d after=%d", table, before, after)
+		}
 	}
 	var schedule struct{ StartsAt time.Time }
 	if err := tx.Table("exams").Where("id=?", exam.ID).Take(&schedule).Error; err != nil || !schedule.StartsAt.Equal(start) {
@@ -102,4 +115,94 @@ func TestDemoRestartPreservesGovernance(t *testing.T) {
 	if beforeCount != afterCount {
 		t.Fatal("restart duplicated accounts")
 	}
+	var placedStudent users.User
+	if err := tx.First(&placedStudent, "id = ?", placedStudentID).Error; err != nil {
+		t.Fatal("unplaced demo student disappeared")
+	}
+	if placedStudent.ClassGroupID == nil || *placedStudent.ClassGroupID != placedClassID {
+		t.Fatal("restart changed an administrator-assigned student placement")
+	}
+}
+
+func assertDemoSeedLifecycle(t *testing.T, tx *gorm.DB) {
+	t.Helper()
+	unplacedID := seedID(demoUnplacedStudentDefinition().suffix)
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM users WHERE id = ? AND role = 'student' AND class_group_id IS NULL", unplacedID); count != 1 {
+		t.Fatalf("expected one synthetic student without a class placement, got %d", count)
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM course_teachers WHERE course_id = ?", seedID(120)); count == 0 {
+		t.Fatal("complete demo Course path must retain an assigned teacher")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM users WHERE role = 'student' AND status = 'active' AND class_group_id = ?", seedID(101)); count == 0 {
+		t.Fatal("complete demo Course path must retain an active placed student")
+	}
+
+	assignmentID := seedID(1100)
+	for _, status := range []string{"submitted", "graded", "returned"} {
+		if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM assignment_submissions WHERE assignment_id = ? AND status = ?", assignmentID, status); count == 0 {
+			t.Errorf("demo assignment is missing %s submissions", status)
+		}
+	}
+	rosterCount := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM users WHERE role = 'student' AND status = 'active' AND class_group_id = ?", seedID(101))
+	submissionCount := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM assignment_submissions WHERE assignment_id = ?", assignmentID)
+	if rosterCount <= submissionCount {
+		t.Fatal("demo assignment should leave at least one learner without a submission row")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM assignment_submissions WHERE assignment_id = ? AND status = 'submitted' AND score IS NULL AND graded_at IS NULL AND graded_by IS NULL", assignmentID); count == 0 {
+		t.Fatal("submitted assignment work must remain ungraded rather than appear as a zero score")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM assignment_submissions WHERE assignment_id = ? AND status IN ('graded', 'returned') AND score IS NOT NULL AND graded_at IS NOT NULL AND graded_by IS NOT NULL", assignmentID); count == 0 {
+		t.Fatal("graded or returned work must include a real synthetic grade and grader")
+	}
+
+	practiceAttemptID := seedID(43000)
+	if seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM practice_quiz_answers WHERE attempt_id = ? AND is_correct = 1", practiceAttemptID) == 0 || seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM practice_quiz_answers WHERE attempt_id = ? AND is_correct = 0", practiceAttemptID) == 0 {
+		t.Fatal("practice quiz demo attempt must contain both correct and incorrect answers")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM users u WHERE u.role = 'student' AND u.status = 'active' AND u.class_group_id = ? AND NOT EXISTS (SELECT 1 FROM practice_quiz_attempts qa WHERE qa.student_id = u.id AND qa.quiz_id = ?)", seedID(101), seedID(400)); count == 0 {
+		t.Fatal("practice quiz should include learners who have not started")
+	}
+
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM attempts WHERE id = ? AND status = 'in_progress' AND submitted_at IS NULL", seedID(700)); count != 1 {
+		t.Fatal("active exam should include one valid in-progress attempt")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM attempts WHERE id = ? AND status = 'submitted'", seedID(740)); count != 1 {
+		t.Fatal("active exam should include a submitted attempt awaiting result")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM results WHERE id = ? AND status = 'draft' AND published_at IS NULL", seedID(940)); count != 1 {
+		t.Fatal("pending exam result must remain an unpublished draft")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM results WHERE exam_id = ? AND status = 'published' AND published_at IS NOT NULL", seedID(301)); count == 0 {
+		t.Fatal("historical exam should retain published results")
+	}
+	if count := seedLifecycleCount(t, tx, "SELECT COUNT(*) FROM exam_participants p LEFT JOIN attempts a ON a.exam_id = p.exam_id AND a.student_id = p.student_id WHERE p.exam_id = ? AND a.id IS NULL", seedID(300)); count == 0 {
+		t.Fatal("active exam should include participants who have not started")
+	}
+}
+
+func demoSeedLifecycleCounts(t *testing.T, tx *gorm.DB) map[string]int64 {
+	t.Helper()
+	counts := make(map[string]int64)
+	for _, table := range []string{
+		"users", "academic_years", "class_majors", "class_groups", "subjects", "courses", "course_teachers",
+		"assignments", "assignment_submissions", "practice_quizzes", "practice_quiz_questions", "practice_quiz_options",
+		"practice_quiz_attempts", "practice_quiz_answers", "exams", "exam_questions", "exam_question_options",
+		"exam_participants", "attempts", "attempt_answers", "attempt_events", "results",
+	} {
+		var count int64
+		if err := tx.Table(table).Count(&count).Error; err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		counts[table] = count
+	}
+	return counts
+}
+
+func seedLifecycleCount(t *testing.T, tx *gorm.DB, query string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := tx.Raw(query, args...).Scan(&count).Error; err != nil {
+		t.Fatalf("read seeded lifecycle state: %v", err)
+	}
+	return count
 }

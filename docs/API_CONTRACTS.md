@@ -20,7 +20,7 @@ artifact is not currently checked in.
 | Public school profile | `/school-profile` | `internal/modules/governance/handler.go` |
 | Authentication | `/auth/login`, `/auth/refresh`, `/auth/me`, `/auth/logout`, `/auth/change-password` | `internal/modules/auth/handler.go` |
 | User access | `/users` | `internal/modules/users/handler.go` |
-| Academic structure | `/academic-years`, `/class-groups`, `/subjects`, `/courses`, `/teacher/homeroom` | `internal/modules/academics/handler.go` |
+| Academic structure | `/academic-years`, `/class-majors`, `/class-groups`, `/subjects`, `/courses`, `/teacher/homeroom` | `internal/modules/academics/handler.go` |
 | Teaching schedules | `/schedules`, `/teacher/schedule` | `internal/modules/schedules/handler.go`; see [teaching schedule rules](TEACHING_SCHEDULES.md) |
 | Questions and exams | `/questions`, `/exams` | `internal/modules/questions/handler.go`, `internal/modules/exams/handler.go` |
 | Student attempts | `/student/exams`, `/student/attempts` | `internal/modules/attempts/handler.go` |
@@ -89,8 +89,13 @@ limits, and access rules; see the [operations guide](OPERATIONS.md).
 
 ## User creation, directory edits and deletion
 
-`POST /users` accepts `identifier`, `full_name`, `role`, and a temporary
-password. The server authorizes the requested role for the actor: admin can
+`POST /users` accepts `full_name`, `role`, and a temporary password. For a
+student, send `nis` and `nisn`; both are required, stored as strings, limited to
+10 characters, and unique separately across students. Student `identifier` is
+not a form field and is never interpreted as NIS when the NIS field is set.
+Other roles still send `identifier` (username or NIP). Full name is required
+and may repeat. The
+server authorizes the requested role for the actor: admin can
 create teacher/student/admin/curriculum accounts; principal can create
 curriculum/admin/teacher/student accounts; superadmin can create
 principal/curriculum/admin/teacher/student accounts. The creation endpoint
@@ -100,19 +105,37 @@ admin's four-role management scope; `/superadmin/users` has its separate role
 selector.
 
 `PATCH /users/:userID` retains the existing `identifier`, `full_name`, and
-`status` fields and also accepts `role` and an optional `new_password`. The
+`status` fields and also accepts `role` and an optional `new_password`. Student
+identity edits send `nis` and `nisn` together; each is validated and kept as
+text, including leading zeroes. A role conversion to student requires both
+fields. NIS/NISN duplicate conflicts return field errors; database unique
+indexes protect concurrent creates and edits. Legacy student accounts remain
+nullable until an administrator verifies their identifiers. The login
+endpoint checks student NIS first and accepts the old `identifier` only for
+students whose NIS is still null; NISN is not a login credential. The
 admin directory may manage teacher, student, admin, and curriculum accounts;
 superadmin directory scope remains teacher and student. Privileged role changes
 remain on the separately reauthenticated role-change endpoint. Identifiers are
-trimmed and normalized to lowercase, then checked against the unique index.
-Validation and duplicate identifier responses include field errors keyed by the
-JSON field name.
+trimmed and normalized to lowercase for non-student accounts, then checked
+against the unique index. NIS and NISN are trimmed but keep their string value,
+including leading zeroes. Validation and duplicate responses include field
+errors keyed by the JSON field name.
+
+The separately reauthenticated role-change endpoint also requires NIS and NISN
+when the new role is student. Changing an unlinked student to another role
+clears the two student-only fields; stable user IDs and all existing references
+remain unchanged.
 
 Admin and superadmin may also send `class_group_id` when the target account is
 a student. Provide an existing class-group ID to place or move the student, or
 an empty string to clear the current placement. The response exposes this value
 as `assigned_class_group_id` to those actors. The class must belong to an
 active academic year; a student may be unplaced by sending an empty string.
+Create and edit forms may also send `major_id` as a validation hint. The API
+checks that the selected class belongs to that major; the hint is never stored
+on the user because `class_group_id` remains the single placement source.
+Older clients may omit the hint. A matching inactive major is accepted only
+when the student keeps the existing class placement.
 This is the student's single current administrative placement. It controls
 future access to active Courses attached to the same class and academic year.
 Moving or clearing a placement never deletes legacy Course membership rows,
@@ -140,6 +163,45 @@ linked history is never deleted as a side effect. A linked account receives a
 Deleting an eligible account removes its active sessions through the existing
 foreign-key rule and records a `user.deleted` audit event.
 
+## Structured class groups
+
+Class-group labels are generated by the API from `grade_level`, `major_id`,
+and positive `class_number`; clients cannot set `name`. `class_majors` stores
+the official code and name. The database enforces uniqueness for
+`academic_year_id + grade_level + major_id + class_number`, so concurrent
+creates or edits cannot save the same combination. Updates retain the existing
+class-group ID and refresh dependent Course titles.
+
+The existing `class_majors` table is the single official major master. Its
+manager routes are restricted to superadmin, principal, curriculum, and admin.
+Codes are trimmed, uppercased, and limited to 2–16 ASCII letters or digits;
+names are required and limited to 2–120 characters. Codes are unique in the
+database. Renaming a code regenerates labels for linked structured classes and
+their Course titles in the same transaction. Deactivation preserves existing
+classes; deletion returns a conflict while any class references the major.
+
+| Method / path | Contract |
+|---|---|
+| `GET /class-majors` | Returns active and inactive master entries for authorized academic managers. |
+| `POST /class-majors` | Body: `{ "code": "DKV", "name": "Desain Komunikasi Visual" }`; creates an active master entry. |
+| `PUT /class-majors/:classMajorID` | Body: `{ "code": "PPLG", "name": "Pengembangan Perangkat Lunak dan Gim", "is_active": true }`; updates the same master ID. `is_active` is optional. |
+| `DELETE /class-majors/:classMajorID` | Deletes only an unreferenced major; referenced majors must be deactivated. |
+
+| Method / path | Contract |
+|---|---|
+| `POST /class-groups` | Body: `{ "academic_year_id": "<uuid>", "grade_level": 10, "major_id": "<uuid>", "class_number": 1 }`. The response name is generated as `X DKV 1`. |
+| `PUT /class-groups/:classGroupID` | Body: `{ "grade_level": 12, "major_id": "<uuid>", "class_number": 2 }`. Updates the same class record; academic year and ID remain stable. |
+| `GET /class-groups/form-options?academic_year_id=<uuid>` | Returns active master majors and distinct class numbers already saved in that year, sorted numerically for the edit dropdown. The current number is included because it is stored on the current class. |
+
+Migration `000019_structured_class_groups` only maps names that exactly match a
+Roman grade, one of the recognized major codes, and a positive integer, with
+the existing numeric grade agreeing. Unrecognized or inconsistent names keep
+their existing label and class ID with null structured metadata; labels
+duplicated within the same year are also left unresolved to avoid making the
+unique structure index fail or choosing one record arbitrarily. No mapping is
+guessed. To review unresolved rows after applying the migration, query
+`SELECT id, academic_year_id, name, grade_level FROM class_groups WHERE major_id IS NULL OR class_number IS NULL`.
+
 ## Class-group overview and homeroom teacher
 
 The class overview and assignment routes use the academic manager guard already
@@ -161,8 +223,12 @@ The overview `data` has this shape (inside the normal JSON envelope):
   "class_group": {
     "id": "<uuid>",
     "academic_year_id": "<uuid>",
-    "name": "XI IPA 1",
+    "name": "XI PPLG 1",
     "grade_level": 11,
+    "major_id": "<uuid>",
+    "major_code": "PPLG",
+    "major_name": "Pengembangan Perangkat Lunak dan Gim",
+    "class_number": 1,
     "academic_year_name": "2026/2027"
   },
   "homeroom_teacher": {
@@ -291,34 +357,60 @@ envelope for preview/import:
 
 | Method / path | Scope and behavior |
 |---|---|
-| `GET /users/import/template?scope=managed` | Admin and superadmin; teacher/student roles only. |
-| `GET /users/import/template?scope=all` | Superadmin only; importable roles follow the existing account-create policy, and superadmin accounts cannot be created by workbook. |
-| `POST /users/import/preview?scope=...` | Multipart `file`; validates the workbook and returns sanitized rows plus per-row errors without writing data. |
-| `POST /users/import?scope=...` | Multipart `file`; repeats validation and creates all accounts in one transaction, or none. |
-| `GET /users/export?scope=...&search=...&role=...` | Exports accounts within the caller's allowed scope and optional list filters. |
+| `GET /users/import/template?scope=managed&academic_year_id=<uuid>` | Admin and superadmin; role options follow their existing account-create permissions. The guide and class dropdown use the selected year. |
+| `GET /users/import/template?scope=all&academic_year_id=<uuid>` | Superadmin only; importable roles follow the existing account-create policy, and superadmin accounts cannot be created by workbook. |
+| `POST /users/import/preview?scope=...&academic_year_id=<uuid>` | Multipart `file`; validates the workbook and returns sanitized rows plus per-row errors without writing data. |
+| `POST /users/import?scope=...&academic_year_id=<uuid>` | Multipart `file`; repeats validation and creates all accounts in one transaction, or none. |
+| `GET /users/export?scope=...&search=...&role=...&academic_year_id=<uuid>` | Exports accounts within the caller's allowed scope and optional list filters. |
 
 Import files must be `.xlsx`, at most 5 MiB and contain no more than 200 data
 rows. The `Pengguna` sheet uses the fixed row-3 headers from the matching
-template. All four import fields must be plain text; numeric identifiers,
-formulas, unsupported sheets, malformed headers, invalid fields, duplicate
-identifiers, and roles outside the existing create policy are reported before
-any account is saved. Preview and error responses never include the temporary
-password. Created accounts use the established forced-password-change flow.
+template. Every nonempty import cell must be plain text; numeric identifiers,
+formula cells, unsupported sheets, malformed headers, invalid fields,
+duplicate identities, and roles outside the existing create policy are
+reported before any account is saved. Preview and error responses never
+include the temporary password. Created accounts use the established
+forced-password-change flow. The current seven-column template headers are:
+Nama lengkap, NIS, NISN, Username / NIP, Peran, Kelas, and Kata sandi
+sementara. Student rows require NIS and NISN and leave `Username / NIP` blank.
+NIS, NISN, and Kelas are plain text; numeric identity cells are rejected so
+leading zeroes are preserved. The prior six-column identity layout and former
+four-column layout remain accepted for compatibility, but student rows from
+the four-column layout are rejected and the old username is never
+reinterpreted as NIS.
+
+Template downloads require `academic_year_id`. The `Panduan` sheet states that
+year, and the `Kelas` column has a dropdown backed by a hidden reference sheet
+containing only structured classes for that year. Preview/import resolve the
+visible canonical label to the existing class-group ID in that same year;
+unknown or ambiguous names produce row-level errors, and import never creates
+a class from workbook text. The year query is required for rows that assign a
+class. The API retains ID-based placement and the usual account-creation role
+checks. Leaving `Kelas` blank leaves the student without a class assignment.
 
 For `scope=managed`, an admin's export can include teacher, student, admin, and
 curriculum accounts; a superadmin's managed export includes teacher and student
 accounts. The optional `role` filter follows that same boundary. `scope=all` is
-available only to superadmin and exports all roles. The workbook's `Kelas`
-column comes from the student's direct `users.class_group_id` placement and
-includes the related academic year when present; it does not derive a class
-from course enrollment. The cell is blank for non-students and students without
-a direct class placement.
+available only to superadmin and exports all roles. Export requires an
+`academic_year_id`; its workbook note states the selected year. The workbook's
+`Kelas` column comes from the student's direct `users.class_group_id` placement
+and contains only the canonical class label (without adding year or ID to the
+cell); it does not derive a class from course enrollment. Students assigned to
+another year are omitted, students without a class remain visible with a blank
+cell, and non-student rows have no class value.
 
-Export is capped at 10,000 rows. It includes account name, identifier, role,
-class, status, and created/updated timestamps formatted in WIB. Passwords and
-password hashes are never selected or written. Workbook downloads use private
+Export is capped at 10,000 rows. It includes name, NIS, NISN, username/NIP,
+role, class, status, and created/updated timestamps formatted in WIB. Student
+rows export NIS/NISN and leave the legacy identifier column blank; other roles
+export username/NIP. Passwords and password hashes are never selected or
+written. Workbook downloads use private
 no-store response headers. There is no count-only export endpoint; use the
 paginated `GET /users` response's `meta.total` when a count is needed.
+
+NIS/NISN are returned by the authorized user directory and to the signed-in
+student for their own account. Shared Course and class roster responses omit
+both fields, so teachers and other academic roles do not receive student
+identifiers through those routes.
 
 ## System reports
 
